@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import select
+
+from lifeorganizer.config import Settings
+from lifeorganizer.db.dedupe import (
+    dedupe_knowledge_items_by_source_url,
+    find_existing_by_library_url,
+    library_url_key,
+)
+from lifeorganizer.db.models import Collection, KnowledgeItem, SourcePost, Tag
+from lifeorganizer.resolution.http_safe import SsrfBlockedError, SsrfSafeHttpClient, clean_url
+from lifeorganizer.resolution.search import _extract_ddg_target_url, _relaxed_github_queries
+from lifeorganizer.resolution.verifier import UrlVerifier
+from lifeorganizer.sync.feeds import parse_bookmark_export
+from lifeorganizer.sync.notion_publisher import compute_item_sync_hash
+from lifeorganizer.workflows.schemas import WorkflowsYamlBundle
+from lifeorganizer.workflows.service import WorkflowService
+
+
+def test_clean_url_strips_tracking_params():
+    raw = "https://github.com/org/repo/?utm_source=twitter&s=20&fbclid=abc#section"
+    assert clean_url(raw) == "https://github.com/org/repo"
+
+
+@pytest.mark.parametrize(
+    "blocked_url",
+    [
+        "http://127.0.0.1/secret",
+        "http://localhost:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal",
+        "file:///etc/passwd",
+    ],
+)
+def test_ssrf_blocks_private_and_non_http_urls(blocked_url: str):
+    async def run():
+        client = SsrfSafeHttpClient()
+        with pytest.raises(SsrfBlockedError):
+            await client.get(blocked_url)
+
+    asyncio.run(run())
+
+
+def test_ssrf_blocks_redirect_to_loopback():
+    async def run():
+        with respx.mock(assert_all_called=False) as mock:
+            mock.get("https://93.184.216.34/start").mock(
+                return_value=httpx.Response(302, headers={"Location": "http://127.0.0.1/internal"})
+            )
+            client = SsrfSafeHttpClient()
+            with pytest.raises(SsrfBlockedError):
+                await client.get("https://93.184.216.34/start")
+
+    asyncio.run(run())
+
+
+def test_workflow_yaml_roundtrip_and_auto_category_dedup(db_session_factory):
+    svc = WorkflowService()
+    with db_session_factory() as session:
+        yaml_str = svc.export_yaml(session)
+        assert "code-discovery" in yaml_str
+        assert "commentary-themes" in yaml_str
+
+        wf_count, col_count = svc.import_yaml(session, yaml_str)
+        assert wf_count >= 4
+        assert col_count >= 6
+
+        # Auto-create a new category
+        c1 = svc.resolve_or_auto_create_collection(
+            session,
+            requested_slug="cooking-recipes",
+            proposed_name="Cooking Recipes",
+            proposed_description="Recipes and culinary techniques",
+            policy="enabled",
+        )
+        assert c1.auto_created is True
+        assert c1.slug == "cooking-recipes"
+
+        # Near-duplicate plural/synonym resolves back to same collection instead of creating duplicate
+        c2 = svc.resolve_or_auto_create_collection(
+            session,
+            requested_slug="cooking-recipe",
+            proposed_name="Cooking Recipe",
+            policy="enabled",
+        )
+        assert c2.id == c1.id
+
+        # Merging auto-created category into conceptual-interesting works cleanly
+        target = session.scalar(
+            select(Collection).where(Collection.slug == "conceptual-interesting")
+        )
+        assert target is not None
+        moved, merged_target = svc.merge_collections(
+            session, source_id=c1.id, target_id=target.id
+        )
+        assert moved == 0
+        assert merged_target.id == target.id
+
+
+def test_workflow_schema_validation_rejects_invalid_budget():
+    with pytest.raises(Exception):
+        WorkflowsYamlBundle.model_validate(
+            {
+                "workflows": [
+                    {"slug": "bad", "name": "Bad", "max_agent_turns": 999}
+                ]
+            }
+        )
+
+
+def test_notion_hash_is_deterministic_and_changes_on_edit(db_session_factory):
+    with db_session_factory() as session:
+        col = session.scalar(select(Collection).where(Collection.slug == "coding"))
+        assert col is not None
+        post = SourcePost(
+            platform="youtube",
+            canonical_url="https://www.youtube.com/watch?v=abc12345678",
+            submitted_url="https://youtu.be/abc12345678",
+        )
+        session.add(post)
+        session.flush()
+        tag = Tag(slug="python", name="Python", collection_id=col.id, color="blue")
+        session.add(tag)
+        session.flush()
+        item = KnowledgeItem(
+            source_post_id=post.id,
+            collection_id=col.id,
+            title="Ruff",
+            summary_what="Fast Python linter",
+            summary_good_for="Linting Python projects",
+            source_url="https://github.com/astral-sh/ruff",
+        )
+        item.tags.append(tag)
+        session.add(item)
+        session.flush()
+        session.refresh(item)
+
+        h1 = compute_item_sync_hash(item)
+        h2 = compute_item_sync_hash(item)
+        assert h1 == h2
+
+        item.summary_what = "Ultra-fast Rust-based Python linter & formatter"
+        h3 = compute_item_sync_hash(item)
+        assert h3 != h1
+
+
+def test_parse_bookmark_export_supports_json_html_csv_txt():
+    json_str = json.dumps(
+        [{"url": "https://x.com/user/status/1"}, {"link": "https://github.com/astral-sh/uv"}]
+    )
+    assert len(parse_bookmark_export(json_str, filename="bookmarks.json")) == 2
+
+    html_str = '<a href="https://youtu.be/dQw4w9WgXcQ">Vid</a><a href="https://bsky.app/profile/a/post/1">Bsky</a>'
+    assert len(parse_bookmark_export(html_str, filename="bookmarks.html")) == 2
+
+    txt_str = "https://example.com/a\nhttps://example.com/a\nhttps://example.com/b\n"
+    assert len(parse_bookmark_export(txt_str, filename="links.txt")) == 2
+
+
+def test_ddg_redirect_unwrap_and_github_query_relaxation():
+    raw = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fmicrosoft%2FTokenEconomizer&rut=abc"
+    assert _extract_ddg_target_url(raw) == "https://github.com/microsoft/TokenEconomizer"
+
+    relaxed = _relaxed_github_queries(
+        "Microsoft Research TokenEconomizer Token Economizer plugin AI coding agent"
+    )
+    assert "org:microsoft TokenEconomizer" in relaxed
+    assert "TokenEconomizer" in relaxed
+
+
+def test_url_verifier_rejects_social_post_as_source_url():
+    async def run():
+        verifier = UrlVerifier()
+        res = await verifier.verify(
+            url="https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/",
+            agent_confidence="verified",
+            mode="code_repo",
+            original_post_url="https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/",
+        )
+        assert res.canonical_url is None
+        assert res.confidence == "none"
+        assert res.warning == "source_url_matches_post"
+
+    asyncio.run(run())
+
+
+def test_agent_budget_env_vars_override_defaults(monkeypatch):
+    monkeypatch.setenv("LIFEORG_MAX_AGENT_TURNS", "35")
+    monkeypatch.setenv("LIFEORG_MAX_TOOL_CALLS", "80")
+    cfg = Settings(_env_file=None)
+    assert cfg.max_agent_turns == 35
+    assert cfg.max_tool_calls == 80
+
+
+def test_library_url_key_normalizes_github_case_and_trailing_slash():
+    assert library_url_key("https://github.com/microsoft/TokenEconomizer/") == (
+        "https://github.com/microsoft/tokeneconomizer"
+    )
+    assert library_url_key("https://www.github.com/Microsoft/TokenEconomizer") == (
+        "https://github.com/microsoft/tokeneconomizer"
+    )
+    assert library_url_key("https://github.com/microsoft/TokenEconomizer/tree/main") == (
+        "https://github.com/microsoft/tokeneconomizer"
+    )
+    assert library_url_key(None) is None
+
+
+def test_dedupe_merges_duplicate_library_urls(db_session_factory):
+    with db_session_factory() as session:
+        col = session.scalar(select(Collection).where(Collection.slug == "coding"))
+        assert col is not None
+        p1 = SourcePost(
+            platform="instagram",
+            canonical_url="https://www.instagram.com/reel/aaa/",
+            submitted_url="https://www.instagram.com/reel/aaa/",
+        )
+        p2 = SourcePost(
+            platform="instagram",
+            canonical_url="https://www.instagram.com/reel/bbb/",
+            submitted_url="https://www.instagram.com/reel/bbb/",
+        )
+        session.add_all([p1, p2])
+        session.flush()
+        keep = KnowledgeItem(
+            source_post_id=p1.id,
+            collection_id=col.id,
+            title="TokenEconomizer",
+            summary_what="First mention",
+            summary_good_for="Cost control",
+            source_url="https://github.com/microsoft/TokenEconomizer",
+            source_url_confidence="verified",
+            review_status="approved",
+            user_notes="Keep me",
+        )
+        drop = KnowledgeItem(
+            source_post_id=p2.id,
+            collection_id=col.id,
+            title="TokenEconomizer",
+            summary_what="Second mention",
+            summary_good_for="Cost control",
+            source_url="https://github.com/Microsoft/TokenEconomizer/",
+            source_url_confidence="verified",
+            review_status="pending_review",
+        )
+        session.add_all([keep, drop])
+        session.commit()
+        keep_id, drop_id = keep.id, drop.id
+
+        found = find_existing_by_library_url(
+            session, "https://github.com/microsoft/TokenEconomizer"
+        )
+        assert found is not None
+        assert found.id == keep_id
+
+        result = dedupe_knowledge_items_by_source_url(session)
+        session.commit()
+        assert result["groups_merged"] == 1
+        assert result["items_deleted"] == 1
+        assert session.get(KnowledgeItem, keep_id) is not None
+        assert session.get(KnowledgeItem, drop_id) is None
+        assert (
+            session.scalar(
+                select(KnowledgeItem).where(
+                    KnowledgeItem.source_url.ilike("%TokenEconomizer%")
+                )
+            )
+            is not None
+        )
+
+
+def test_export_knowledge_markdown_groups_by_collection(db_session_factory, tmp_path):
+    from lifeorganizer.export.markdown import export_knowledge_markdown, write_knowledge_markdown
+
+    with db_session_factory() as session:
+        coding = session.scalar(select(Collection).where(Collection.slug == "coding"))
+        utils = session.scalar(select(Collection).where(Collection.slug == "tech-utilities"))
+        assert coding is not None and utils is not None
+        post = SourcePost(
+            platform="web",
+            canonical_url="https://example.com/post",
+            submitted_url="https://example.com/post",
+        )
+        session.add(post)
+        session.flush()
+        session.add_all(
+            [
+                KnowledgeItem(
+                    source_post_id=post.id,
+                    collection_id=coding.id,
+                    title="Ruff",
+                    summary_what="Fast Python linter",
+                    summary_good_for="Linting Python",
+                    source_url="https://github.com/astral-sh/ruff",
+                    source_url_confidence="verified",
+                ),
+                KnowledgeItem(
+                    source_post_id=post.id,
+                    collection_id=utils.id,
+                    title="uv",
+                    summary_what="Fast Python package manager",
+                    summary_good_for="Installing deps",
+                    source_url="https://github.com/astral-sh/uv",
+                    source_url_confidence="verified",
+                ),
+                KnowledgeItem(
+                    source_post_id=post.id,
+                    collection_id=coding.id,
+                    title="No URL Item",
+                    summary_what="Should be excluded by default",
+                    summary_good_for="N/A",
+                    source_url=None,
+                ),
+            ]
+        )
+        session.commit()
+
+        md, count = export_knowledge_markdown(
+            session,
+            collection_slugs=["coding", "tech-utilities"],
+            require_source_url=True,
+        )
+        assert count == 2
+        assert "# LifeOrganizer Stack Catalog" in md
+        assert "### Ruff" in md
+        assert "https://github.com/astral-sh/ruff" in md
+        assert "### uv" in md
+        assert "No URL Item" not in md
+
+        out = write_knowledge_markdown(tmp_path / "stack.md", md)
+        assert out.read_text(encoding="utf-8") == md
+
+
+def test_dotenv_exports_openai_key_for_pydantic_ai(tmp_path, monkeypatch):
+    import os
+
+    from pydantic_ai import Agent
+
+    from lifeorganizer.config import load_env_into_environ
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "OPENAI_API_KEY=sk-test-dotenv-key\nANTHROPIC_API_KEY=\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_env_into_environ(env_file)
+    assert loaded == env_file
+    assert os.environ.get("OPENAI_API_KEY") == "sk-test-dotenv-key"
+    # Blank placeholder values in .env should NOT pollute os.environ
+    assert "ANTHROPIC_API_KEY" not in os.environ
+
+    # Verify pydantic-ai accepts the OpenAI model string without UserError
+    agent = Agent("openai:gpt-4o-mini")
+    assert agent is not None

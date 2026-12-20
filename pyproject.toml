@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lifeorganizer"
+version = "0.1.0"
+description = "Centralized local-first bookmark & video knowledge extractor with bounded AI agent, Notion-style UI, and optional Notion sync."
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "alembic>=1.14.0",
+    "fastapi>=0.115.0",
+    "httpx>=0.28.0",
+    "pydantic>=2.9.0",
+    "pydantic-ai>=0.1.0",
+    "pydantic-settings>=2.6.0",
+    "python-dotenv>=1.0.0",
+    "python-multipart>=0.0.12",
+    "pyyaml>=6.0.2",
+    "sqlalchemy>=2.0.36",
+    "trafilatura>=2.0.0",
+    "typer>=0.15.0",
+    "uvicorn[standard]>=0.32.0",
+    "youtube-transcript-api>=0.6.3",
+    "yt-dlp>=2025.1.0",
+]
+
+[project.optional-dependencies]
+local-whisper = [
+    "faster-whisper>=1.1.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "respx>=0.22.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+lifeorg = "lifeorganizer.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lifeorganizer"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"]

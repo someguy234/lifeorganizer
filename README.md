@@ -1,0 +1,272 @@
+# LifeOrganizer
+
+Local-first bookmark and video knowledge extractor. Paste links from **X, Bluesky, Instagram, YouTube, and the web**; LifeOrganizer fetches content, runs a bounded AI agent to extract structured knowledge items, stores everything in SQLite, and lets you browse/curate in a Notion-style UI. Optional Notion sync is available but not required.
+
+---
+
+## Prerequisites
+
+- **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/)
+- **Node.js 20+** and `npm` (frontend build)
+- **`ffmpeg`** (Instagram / video audio extraction)
+- **One AI backend**:
+  - API keys: `ANTHROPIC_API_KEY` and/or `OPENAI_API_KEY`, **or**
+  - Local CLI: authenticated `claude` CLI with `LIFEORG_EXTRACTOR_BACKEND=cli_agent`
+
+Optional:
+
+- `GITHUB_TOKEN`, `BRAVE_SEARCH_API_KEY` / `TAVILY_API_KEY` (better repo / web discovery)
+- `OPENAI_API_KEY` or `GROQ_API_KEY` for Whisper transcription (or `uv sync --extra local-whisper`)
+- `NOTION_API_KEY` for Local → Notion publishing
+- Instagram / X `cookies.txt` for login-walled posts
+- [`agent-reach`](https://github.com/Panniantong/agent-reach) CLI for authenticated X threads and extra platforms
+
+---
+
+## Quick start
+
+```bash
+# 1. Install Python deps
+uv sync
+
+# 2. Configure environment
+cp .env.example .env
+# Edit .env — set ANTHROPIC_API_KEY or OPENAI_API_KEY
+# (or LIFEORG_EXTRACTOR_BACKEND=cli_agent)
+
+# 3. Initialize SQLite DB + seed default collections/workflows
+uv run lifeorg init
+
+# 4. Build the React UI
+cd frontend && npm install && npm run build && cd ..
+
+# 5. Run API + UI + background worker
+uv run lifeorg serve
+# Open http://127.0.0.1:8765
+```
+
+Capture a URL from the web UI paste bar, or from the CLI:
+
+```bash
+uv run lifeorg add "https://www.youtube.com/watch?v=VIDEO_ID" --wait --json
+```
+
+---
+
+## How it works
+
+```text
+URL paste / feed / import
+        │
+        ▼
+  Canonicalize + dedupe  ──► source_posts (one row per unique URL)
+        │
+        ▼
+  Durable job queue      ──► ingestion_jobs (queued → fetching → …)
+        │
+        ├─ Platform adapters (YouTube, Instagram, Bluesky, X, Web)
+        │     save caption / transcript / comments → source_artifacts
+        │
+        ├─ Optional Whisper transcription (captionless video)
+        │
+        ├─ Bounded AI agent (pydantic-ai or `claude -p`)
+        │     tools: transcript/comments, GitHub search, web search, fetch_url
+        │     output: 1..N KnowledgeItems (title, summaries, tags, themes, …)
+        │
+        └─ Deterministic URL verification
+              resolve GitHub/project URLs, skip library duplicates,
+              route ambiguous links → needs_review
+```
+
+### Core ideas
+
+| Concept | Behavior |
+|---|---|
+| **Local-first** | SQLite WAL + FTS5 is the source of truth. Notion sync is optional and idempotent. |
+| **Post URL dedupe** | Re-pasting the same (or tracking-param-equivalent) URL is skipped. |
+| **Library URL dedupe** | Two posts that resolve to the same GitHub repo create **one** knowledge item. |
+| **Multi-item extraction** | One video/post can yield many atomic items (e.g. “11 GitHub repos”). |
+| **Bounded agent** | Turn/tool budgets (`LIFEORG_MAX_AGENT_TURNS` / `LIFEORG_MAX_TOOL_CALLS`) cap cost. |
+| **Collections + workflows** | Top-level categories (`coding`, `politics`, …) have per-category instructions and a linked parsing workflow (comments, transcription, search mode, agent budgets). |
+| **Review inbox** | Ambiguous / missing repo URLs land in **Needs Review** for 1-click confirmation. |
+
+### Default collections
+
+`coding`, `tech-utilities`, `politics`, `magic-tricks`, `woodworking`, `conceptual-interesting` — plus controlled auto-created categories when the agent encounters a new domain.
+
+### Web UI surfaces
+
+- **All Knowledge / Collections** — Table & Gallery views, FTS5 search, tag filters
+- **By Source URL** — per-post item counts, jump to extracted items or the ingestion job
+- **Ingestion Queue** — live status, agent tool traces, token/cost, retry
+- **Workflows & Categories** — edit instructions, agent budgets, YAML import/export
+- **Notion Sync / Feeds** — optional publishing and playlist / Bluesky polling
+
+---
+
+## Configuration (environment variables)
+
+Copy `.env.example` → `.env`. Values can also be set in the shell. Settings are loaded from the current working directory’s `.env`, falling back to the repo root.
+
+### Storage & server
+
+| Variable | Default | Description |
+|---|---|---|
+| `LIFEORG_DB_PATH` | `data/lifeorganizer.db` | SQLite database path |
+| `LIFEORG_CACHE_DIR` | `data/cache` | Temp audio / download cache |
+| `LIFEORG_HOST` | `127.0.0.1` | Bind host for `lifeorg serve` |
+| `LIFEORG_PORT` | `8765` | Bind port |
+| `LIFEORG_API_TOKEN` | _(empty)_ | Optional bearer token for API auth (LAN / Tailscale) |
+
+### AI extraction agent
+
+| Variable | Default | Description |
+|---|---|---|
+| `LIFEORG_EXTRACTOR_BACKEND` | `pydantic_ai` | `pydantic_ai` or `cli_agent` |
+| `LIFEORG_AI_MODEL` | `anthropic:claude-sonnet-4-5` | pydantic-ai model string (`anthropic:…`, `openai:…`, etc.) |
+| `ANTHROPIC_API_KEY` | — | Anthropic API key |
+| `OPENAI_API_KEY` | — | OpenAI API key (extraction and/or Whisper) |
+| `LIFEORG_CLI_AGENT_CMD` | `claude` | CLI binary when using `cli_agent` |
+| `LIFEORG_CLI_AGENT_TIMEOUT` | `180` | CLI agent subprocess timeout (seconds) |
+| `LIFEORG_MAX_AGENT_TURNS` | `20` | Max model request turns per job (floor vs workflow setting) |
+| `LIFEORG_MAX_TOOL_CALLS` | `40` | Max tool calls per job (raise for long multi-repo roundups) |
+
+### Categories & discovery
+
+| Variable | Default | Description |
+|---|---|---|
+| `LIFEORG_AUTO_CREATE_CATEGORIES` | `enabled` | `enabled` \| `review_required` \| `disabled` |
+| `GITHUB_TOKEN` | — | Higher GitHub Search / repo API rate limits |
+| `BRAVE_SEARCH_API_KEY` | — | Preferred web search (else Tavily, else DuckDuckGo HTML) |
+| `TAVILY_API_KEY` | — | Alternate web search provider |
+
+### Transcription & platforms
+
+| Variable | Default | Description |
+|---|---|---|
+| `LIFEORG_TRANSCRIPTION_BACKEND` | `auto` | `auto` \| `api` \| `local` \| `disabled` |
+| `GROQ_API_KEY` | — | Groq Whisper API (when using API transcription) |
+| `LIFEORG_INSTAGRAM_COOKIES_FILE` | — | Netscape `cookies.txt` for Instagram |
+| `LIFEORG_X_COOKIES_FILE` | — | Netscape `cookies.txt` for X video audio |
+| `LIFEORG_ENABLE_AGENT_REACH` | `false` | Use `agent-reach` CLI fallback when installed |
+
+### Feeds, Notion, worker
+
+| Variable | Default | Description |
+|---|---|---|
+| `LIFEORG_BLUESKY_HANDLE` | — | Bluesky handle for likes/bookmarks feed sync |
+| `LIFEORG_BLUESKY_APP_PASSWORD` | — | Bluesky app password |
+| `NOTION_API_KEY` | — | Notion integration token |
+| `LIFEORG_WORKER_CONCURRENCY` | `2` | Parallel job workers |
+| `LIFEORG_WORKER_POLL_INTERVAL` | `1.5` | Seconds between queue polls when idle |
+
+---
+
+## CLI reference
+
+All commands are invoked as `uv run lifeorg <command>`.
+
+### Day-to-day
+
+```bash
+uv run lifeorg init                          # create/seed DB
+uv run lifeorg serve --host 127.0.0.1 --port 8765
+uv run lifeorg serve --no-worker             # API/UI only; run worker separately
+uv run lifeorg worker --concurrency 2
+uv run lifeorg worker --once                 # drain queue and exit
+
+uv run lifeorg add URL [--collection coding] [--hint "..."] [--backend default|pydantic_ai|cli_agent] [--wait] [--json]
+uv run lifeorg import bookmarks.json [--collection coding] [--json]
+uv run lifeorg jobs [--status queued] [--limit 20] [--json]
+uv run lifeorg retry JOB_ID [--refetch] [--backend pydantic_ai|cli_agent] [--json]
+uv run lifeorg search "token economizer" [--collection coding] [--tag python] [--limit 25] [--json]
+```
+
+### Catalog export & cleanup
+
+```bash
+# Markdown catalog (default: coding + tech-utilities)
+uv run lifeorg export-markdown
+uv run lifeorg export-markdown -o ~/stack.md -c coding -c tech-utilities
+uv run lifeorg export-markdown --all -o data/exports/all.md
+uv run lifeorg export-markdown --include-without-source --include-archived --stdout
+
+# Merge KnowledgeItems that share the same library/source URL
+uv run lifeorg dedupe-items --dry-run
+uv run lifeorg dedupe-items
+```
+
+### Workflows, collections, sync, feeds
+
+```bash
+uv run lifeorg workflows list [--json]
+uv run lifeorg workflows export -o config/workflows.yaml
+uv run lifeorg workflows import config/workflows.yaml
+
+uv run lifeorg collections instruct coding --set "Prefer official GitHub repos…"
+uv run lifeorg collections merge SOURCE_SLUG --into coding
+
+uv run lifeorg sync notion [--collection coding] [--dry-run] [--json]
+uv run lifeorg feeds poll [--json]
+```
+
+---
+
+## Development
+
+```bash
+# Backend tests + lint
+uv sync --extra dev
+uv run pytest
+uv run ruff check src tests
+
+# Frontend
+cd frontend
+npm install
+npm run typecheck
+npm run test
+npm run build
+
+# Hot-reload API (separate terminal for Vite)
+uv run uvicorn lifeorganizer.api.app:create_app --factory --reload --port 8765
+cd frontend && npm run dev
+```
+
+Optional local Whisper:
+
+```bash
+uv sync --extra local-whisper
+# then set LIFEORG_TRANSCRIPTION_BACKEND=local
+```
+
+---
+
+## Project layout
+
+```text
+src/lifeorganizer/
+  adapters/       # YouTube, Instagram, Bluesky, X, Web, agent-reach
+  api/            # FastAPI routes + SPA mount
+  cli/            # `lifeorg` Typer CLI
+  db/             # SQLAlchemy models, FTS5, seed, dedupe
+  extraction/     # pydantic-ai agent, CLI agent, prompts, tools
+  export/         # Markdown catalog export
+  pipeline/       # Job queue, orchestrator, worker
+  resolution/     # SSRF-safe HTTP, search, URL verifier
+  sync/           # Notion + feed pollers
+  transcription/  # Whisper API / local
+  workflows/      # Parsing workflow schemas + YAML service
+frontend/         # React + Vite + Tailwind UI
+config/           # Default workflows.yaml
+data/             # Local DB, cache, exports (gitignored)
+specs/            # Spec Kit feature docs
+```
+
+---
+
+## Tips
+
+- **Bulk paste**: The capture bar accepts plain URLs, rich HTML clipboard links, and raw `<a href>` markup (up to 500 URLs per batch). Already-imported post URLs are skipped.
+- **Agent budget errors**: Raise `LIFEORG_MAX_TOOL_CALLS` (e.g. `60`) for long “N GitHub repos” roundup videos, then restart `lifeorg serve`.
+- **Re-extract without re-scraping**: Open an item → **Re-extract**, or use **By Source URL** → **Retry / Re-extract**.
+- **Offline stack reference**: `uv run lifeorg export-markdown` refreshes `data/exports/coding-stack.md` for use as a skill / planning reference.

@@ -1,0 +1,113 @@
+version: 1
+workflows:
+  - slug: code-discovery
+    name: Code & Utility Discovery
+    description: Multi-item extraction for coding libraries and tech utilities with GitHub/web repo verification.
+    is_default: false
+    fetch_comments: true
+    max_comments: 40
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 12
+    max_tool_calls: 20
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: >
+      Extract every distinct coding library, framework, CLI utility, or developer tool mentioned.
+      Use search_github_repos, web_search, and fetch_url to locate and verify official repositories
+      even when transcripts contain phonetic errors.
+    focus_fields:
+      - title
+      - summary_what
+      - summary_good_for
+      - source_url
+      - tags
+    source_resolution_mode: code_repo
+    search_providers:
+      - github
+      - web
+    auto_approve_threshold: never
+    auto_sync_notion: false
+
+  - slug: commentary-themes
+    name: Commentary, Politics & Themes
+    description: Extracts core topic, neutral summary of arguments, general themes, and cited primary sources.
+    is_default: false
+    fetch_comments: true
+    max_comments: 30
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 8
+    max_tool_calls: 10
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: >
+      Identify the core topic, summarize neutrally what is being discussed and the main takeaway,
+      extract 2-5 general recurring themes, and preserve explicitly cited reports, bills, or articles.
+    focus_fields:
+      - title
+      - topic
+      - themes
+      - summary_what
+      - summary_good_for
+      - tags
+    source_resolution_mode: explicit_only
+    search_providers:
+      - web
+    auto_approve_threshold: never
+    auto_sync_notion: false
+
+  - slug: tutorial-howto
+    name: Tutorials, Magic & Woodworking
+    description: Extracts techniques, materials, tools, and step-by-step highlights from instructional videos.
+    is_default: false
+    fetch_comments: true
+    max_comments: 30
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 8
+    max_tool_calls: 10
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: >
+      Summarize the technique, trick, or build clearly. Put tools, materials, wood species, or steps
+      into details_markdown. Keep the original video URL and do not invent repository links.
+    focus_fields:
+      - title
+      - summary_what
+      - summary_good_for
+      - details_markdown
+      - tags
+    source_resolution_mode: explicit_only
+    search_providers: []
+    auto_approve_threshold: never
+    auto_sync_notion: false
+
+  - slug: default-general
+    name: Default General Workflow
+    description: Balanced fallback workflow assigned to auto-created and newly added collections.
+    is_default: true
+    fetch_comments: true
+    max_comments: 40
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 10
+    max_tool_calls: 15
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: null
+    focus_fields:
+      - title
+      - topic
+      - summary_what
+      - summary_good_for
+      - tags
+    source_resolution_mode: explicit_only
+    search_providers:
+      - web
+    auto_approve_threshold: never
+    auto_sync_notion: false

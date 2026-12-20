@@ -1,0 +1,953 @@
+openapi: 3.1.0
+info:
+  title: LifeOrganizer Bookmark Knowledge Extractor API
+  version: 1.0.0
+  description: >
+    Local-first HTTP API for capturing URLs from X, Bluesky, Instagram, YouTube,
+    and the web; managing the durable background ingestion/extraction queue;
+    browsing and curating extracted knowledge items; and optionally syncing
+    collections to Notion databases.
+servers:
+  - url: http://127.0.0.1:8765
+    description: Local workstation server
+
+security:
+  - {}
+  - BearerAuth: []
+
+paths:
+  /api/v1/health:
+    get:
+      summary: Service and worker health status
+      operationId: getHealth
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, db_ok, worker_running, queued_jobs]
+                properties:
+                  status: { type: string, enum: [ok, degraded] }
+                  db_ok: { type: boolean }
+                  worker_running: { type: boolean }
+                  queued_jobs: { type: integer }
+                  active_extractor: { type: string }
+
+  /api/v1/ingest:
+    post:
+      summary: Capture one URL (or manual text fallback) and enqueue background processing
+      operationId: ingestUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestRequest"
+      responses:
+        "202":
+          description: Enqueued for background processing (or returned existing duplicate)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/ingest/batch:
+    post:
+      summary: Capture multiple URLs or import bookmark export lines
+      operationId: ingestBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [urls]
+              properties:
+                urls:
+                  type: array
+                  items: { type: string, format: uri }
+                  minItems: 1
+                  maxItems: 500
+                suggested_collection_id: { type: string, nullable: true }
+                extractor_backend:
+                  type: string
+                  enum: [default, pydantic_ai, cli_agent]
+                  default: default
+      responses:
+        "202":
+          description: Batch accepted with per-URL status summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enqueued_count, duplicate_count, invalid_count, jobs]
+                properties:
+                  enqueued_count: { type: integer }
+                  duplicate_count: { type: integer }
+                  invalid_count: { type: integer }
+                  jobs:
+                    type: array
+                    items: { $ref: "#/components/schemas/IngestResponse" }
+
+  /api/v1/jobs:
+    get:
+      summary: List ingestion jobs with optional status filter
+      operationId: listJobs
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [queued, fetching, transcribing, extracting, resolving, completed, needs_review, failed, cancelled]
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        "200":
+          description: Paginated ingestion jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/IngestionJob" }
+                  total: { type: integer }
+
+  /api/v1/jobs/{job_id}:
+    get:
+      summary: Get single ingestion job with source post and artifact summary
+      operationId: getJob
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Ingestion job details
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestionJobDetail" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/jobs/{job_id}/retry:
+    post:
+      summary: Retry a failed job (resuming from saved artifacts when available)
+      operationId: retryJob
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force_refetch: { type: boolean, default: false }
+                manual_text: { type: string, nullable: true }
+                extractor_backend:
+                  type: string
+                  enum: [default, pydantic_ai, cli_agent]
+      responses:
+        "202":
+          description: Job requeued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestionJob" }
+
+  /api/v1/sources/{source_id}/re-extract:
+    post:
+      summary: Re-run AI extraction on already-fetched source artifacts
+      operationId: reExtractSource
+      parameters:
+        - name: source_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                extractor_backend: { type: string, enum: [default, pydantic_ai, cli_agent], default: default }
+                user_hint: { type: string, nullable: true }
+                replace_approved: { type: boolean, default: false }
+      responses:
+        "202":
+          description: Re-extraction job queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestionJob" }
+
+  /api/v1/items:
+    get:
+      summary: Search and filter extracted knowledge items
+      operationId: listItems
+      parameters:
+        - name: collection
+          in: query
+          description: Collection slug or UUID
+          schema: { type: string }
+        - name: tags
+          in: query
+          description: Comma-separated sub-tag slugs (AND semantics by default)
+          schema: { type: string }
+        - name: tag_mode
+          in: query
+          schema: { type: string, enum: [and, or], default: and }
+        - name: theme
+          in: query
+          description: Filter by extracted general theme slug/phrase
+          schema: { type: string }
+        - name: q
+          in: query
+          description: Full-text search query (FTS5)
+          schema: { type: string }
+        - name: platform
+          in: query
+          schema: { type: string, enum: [x, bluesky, instagram, youtube, web] }
+        - name: review_status
+          in: query
+          schema: { type: string, enum: [pending_review, needs_review, approved, archived] }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [date_desc, date_asc, updated_desc, relevance], default: date_desc }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        "200":
+          description: Matching knowledge items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/KnowledgeItem" }
+                  total: { type: integer }
+
+  /api/v1/items/{item_id}:
+    get:
+      summary: Get full knowledge item including source post provenance and sync state
+      operationId: getItem
+      parameters:
+        - name: item_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Item detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KnowledgeItemDetail" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Update item fields inline (title, summary, source_url, tags, collection, review_status, notes)
+      operationId: updateItem
+      parameters:
+        - name: item_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/KnowledgeItemPatch" }
+      responses:
+        "200":
+          description: Updated item
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KnowledgeItem" }
+
+    delete:
+      summary: Delete a knowledge item locally
+      operationId: deleteItem
+      parameters:
+        - name: item_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Deleted
+
+  /api/v1/collections:
+    get:
+      summary: List collections with item counts, custom instructions, workflow binding, and Notion sync summary
+      operationId: listCollections
+      responses:
+        "200":
+          description: Collections list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Collection" }
+    post:
+      summary: Create a custom collection
+      operationId: createCollection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                slug: { type: string }
+                icon: { type: string, nullable: true }
+                description: { type: string, nullable: true }
+                extraction_instructions: { type: string, nullable: true }
+                workflow_id: { type: string, nullable: true }
+                source_resolution_mode:
+                  type: string
+                  nullable: true
+                  enum: [code_repo, explicit_only, none, null]
+                default_view: { type: string, enum: [table, gallery], default: table }
+      responses:
+        "201":
+          description: Collection created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Collection" }
+
+  /api/v1/collections/{collection_id}:
+    patch:
+      summary: Update collection metadata, custom extraction instructions, or assigned parsing workflow
+      operationId: updateCollection
+      parameters:
+        - name: collection_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                icon: { type: string, nullable: true }
+                description: { type: string, nullable: true }
+                extraction_instructions: { type: string, nullable: true }
+                workflow_id: { type: string, nullable: true }
+                source_resolution_mode:
+                  type: string
+                  nullable: true
+                  enum: [code_repo, explicit_only, none, null]
+                auto_created: { type: boolean }
+                default_view: { type: string, enum: [table, gallery] }
+      responses:
+        "200":
+          description: Updated collection
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Collection" }
+
+  /api/v1/collections/{collection_id}/merge:
+    post:
+      summary: Merge an auto-created or redundant collection into a target collection (re-assigns items & sub-tags)
+      operationId: mergeCollection
+      parameters:
+        - name: collection_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_collection_id]
+              properties:
+                target_collection_id: { type: string }
+      responses:
+        "200":
+          description: Merge completed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moved_items, merged_into_id]
+                properties:
+                  moved_items: { type: integer }
+                  merged_into_id: { type: string }
+
+  /api/v1/workflows:
+    get:
+      summary: List configured parsing workflows
+      operationId: listWorkflows
+      responses:
+        "200":
+          description: Workflows list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ParsingWorkflow" }
+    post:
+      summary: Create a custom parsing workflow
+      operationId: createWorkflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ParsingWorkflowWrite" }
+      responses:
+        "201":
+          description: Workflow created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ParsingWorkflow" }
+
+  /api/v1/workflows/{workflow_id}:
+    patch:
+      summary: Update a parsing workflow configuration
+      operationId: updateWorkflow
+      parameters:
+        - name: workflow_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ParsingWorkflowWrite" }
+      responses:
+        "200":
+          description: Updated workflow
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ParsingWorkflow" }
+    delete:
+      summary: Delete a non-default parsing workflow (re-points assigned collections to default)
+      operationId: deleteWorkflow
+      parameters:
+        - name: workflow_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Deleted
+
+  /api/v1/workflows/export:
+    get:
+      summary: Export all workflows and per-category instructions as declarative YAML
+      operationId: exportWorkflowsYaml
+      responses:
+        "200":
+          description: Declarative YAML configuration
+          content:
+            application/yaml:
+              schema: { type: string }
+
+  /api/v1/workflows/import:
+    post:
+      summary: Validate and import declarative YAML workflows & category instructions
+      operationId: importWorkflowsYaml
+      requestBody:
+        required: true
+        content:
+          application/yaml:
+            schema: { type: string }
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflows_upserted, collections_updated]
+                properties:
+                  workflows_upserted: { type: integer }
+                  collections_updated: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/tags:
+    get:
+      summary: List all tags with usage counts
+      operationId: listTags
+      parameters:
+        - name: collection
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Tag list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TagWithCount" }
+
+  /api/v1/notion/bindings:
+    get:
+      summary: List configured collection-to-Notion database bindings
+      operationId: listNotionBindings
+      responses:
+        "200":
+          description: Bindings
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/NotionBinding" }
+    post:
+      summary: Create or update a Notion database binding and validate remote schema
+      operationId: upsertNotionBinding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [collection_id, notion_database_id]
+              properties:
+                collection_id: { type: string }
+                notion_database_id: { type: string }
+                property_map:
+                  type: object
+                  additionalProperties: { type: string }
+                sync_mode:
+                  type: string
+                  enum: [manual, auto_on_approve, auto_all]
+                  default: manual
+                enabled: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Binding saved with schema validation summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotionBinding" }
+
+  /api/v1/notion/sync:
+    post:
+      summary: Trigger idempotent Local -> Notion sync for a collection or specific item IDs
+      operationId: triggerNotionSync
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                collection_id: { type: string, nullable: true }
+                item_ids:
+                  type: array
+                  items: { type: string }
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Sync result summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [created, updated, skipped, failed, errors]
+                properties:
+                  created: { type: integer }
+                  updated: { type: integer }
+                  skipped: { type: integer }
+                  failed: { type: integer }
+                  errors:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        item_id: { type: string }
+                        message: { type: string }
+
+  /api/v1/feeds:
+    get:
+      summary: List automated feed sources (YouTube playlists, Bluesky feeds)
+      operationId: listFeeds
+      responses:
+        "200":
+          description: Feed sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/FeedSource" }
+    post:
+      summary: Register a new feed source
+      operationId: createFeed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, platform, config]
+              properties:
+                name: { type: string }
+                platform: { type: string, enum: [youtube_playlist, bluesky_likes, bluesky_bookmarks] }
+                config: { type: object }
+                default_collection_id: { type: string, nullable: true }
+                poll_interval_minutes: { type: integer, default: 60 }
+      responses:
+        "201":
+          description: Feed created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FeedSource" }
+
+  /api/v1/feeds/{feed_id}/poll:
+    post:
+      summary: Poll a feed source immediately and enqueue newly discovered URLs
+      operationId: pollFeed
+      parameters:
+        - name: feed_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Poll result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [discovered, enqueued, duplicates]
+                properties:
+                  discovered: { type: integer }
+                  enqueued: { type: integer }
+                  duplicates: { type: integer }
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [detail]
+            properties:
+              detail: { type: string }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [detail]
+            properties:
+              detail: { type: string }
+
+  schemas:
+    IngestRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+        user_hint: { type: string, nullable: true }
+        suggested_collection_id: { type: string, nullable: true }
+        extractor_backend:
+          type: string
+          enum: [default, pydantic_ai, cli_agent]
+          default: default
+        manual_text:
+          type: string
+          nullable: true
+          description: Optional pasted post text/transcript for auth-walled posts
+        force_reprocess: { type: boolean, default: false }
+
+    IngestResponse:
+      type: object
+      required: [job_id, source_post_id, canonical_url, platform, status, duplicate]
+      properties:
+        job_id: { type: string, nullable: true }
+        source_post_id: { type: string }
+        canonical_url: { type: string, format: uri }
+        platform: { type: string, enum: [x, bluesky, instagram, youtube, web] }
+        status: { type: string }
+        duplicate: { type: boolean }
+
+    IngestionJob:
+      type: object
+      required: [id, source_post_id, job_type, status, attempts, max_attempts, created_at]
+      properties:
+        id: { type: string }
+        source_post_id: { type: string }
+        canonical_url: { type: string }
+        platform: { type: string }
+        job_type: { type: string }
+        status: { type: string }
+        extractor_backend: { type: string }
+        attempts: { type: integer }
+        max_attempts: { type: integer }
+        last_stage_completed: { type: string, nullable: true }
+        error_code: { type: string, nullable: true }
+        error_message: { type: string, nullable: true }
+        items_extracted_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time, nullable: true }
+
+    IngestionJobDetail:
+      allOf:
+        - $ref: "#/components/schemas/IngestionJob"
+        - type: object
+          properties:
+            source_title: { type: string, nullable: true }
+            author_handle: { type: string, nullable: true }
+            fetch_warnings:
+              type: array
+              items: { type: string }
+            artifact_types:
+              type: array
+              items: { type: string }
+            agent_trace:
+              type: array
+              items:
+                type: object
+                required: [turn, tool, args_summary, result_summary, duration_ms]
+                properties:
+                  turn: { type: integer }
+                  tool: { type: string }
+                  args_summary: { type: string }
+                  result_summary: { type: string }
+                  duration_ms: { type: integer }
+            input_tokens: { type: integer, nullable: true }
+            output_tokens: { type: integer, nullable: true }
+            estimated_cost_usd: { type: number, nullable: true }
+
+    Tag:
+      type: object
+      required: [id, slug, name, color]
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        collection_id: { type: string, nullable: true }
+        color: { type: string }
+
+    TagWithCount:
+      allOf:
+        - $ref: "#/components/schemas/Tag"
+        - type: object
+          required: [item_count]
+          properties:
+            item_count: { type: integer }
+
+    CandidateUrl:
+      type: object
+      required: [url, title, reason, score]
+      properties:
+        url: { type: string, format: uri }
+        title: { type: string }
+        reason: { type: string }
+        score: { type: number }
+
+    KnowledgeItem:
+      type: object
+      required:
+        - id
+        - source_post_id
+        - collection_id
+        - title
+        - item_type
+        - summary_what
+        - summary_good_for
+        - source_url_confidence
+        - review_status
+        - item_date
+        - tags
+        - original_post_url
+        - platform
+      properties:
+        id: { type: string }
+        source_post_id: { type: string }
+        collection_id: { type: string }
+        collection_slug: { type: string }
+        title: { type: string }
+        topic: { type: string, nullable: true }
+        item_type: { type: string }
+        summary_what: { type: string }
+        summary_good_for: { type: string }
+        themes:
+          type: array
+          items: { type: string }
+        details_markdown: { type: string, nullable: true }
+        source_url: { type: string, format: uri, nullable: true }
+        source_url_confidence: { type: string, enum: [verified, likely, ambiguous, none] }
+        candidate_urls:
+          type: array
+          items: { $ref: "#/components/schemas/CandidateUrl" }
+        original_post_url: { type: string, format: uri }
+        platform: { type: string }
+        author_handle: { type: string, nullable: true }
+        thumbnail_url: { type: string, nullable: true }
+        provenance_timestamp_sec: { type: integer, nullable: true }
+        review_status: { type: string, enum: [pending_review, needs_review, approved, archived] }
+        user_notes: { type: string, nullable: true }
+        tags:
+          type: array
+          items: { $ref: "#/components/schemas/Tag" }
+        notion_sync_status: { type: string, nullable: true }
+        item_date: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    KnowledgeItemDetail:
+      allOf:
+        - $ref: "#/components/schemas/KnowledgeItem"
+        - type: object
+          properties:
+            provenance_quote: { type: string, nullable: true }
+            source_url_metadata: { type: object, nullable: true }
+            notion_page_url: { type: string, nullable: true }
+            source_caption: { type: string, nullable: true }
+
+    KnowledgeItemPatch:
+      type: object
+      properties:
+        title: { type: string }
+        topic: { type: string, nullable: true }
+        collection_id: { type: string }
+        item_type: { type: string }
+        summary_what: { type: string }
+        summary_good_for: { type: string }
+        themes:
+          type: array
+          items: { type: string }
+        details_markdown: { type: string, nullable: true }
+        source_url: { type: string, format: uri, nullable: true }
+        source_url_confidence: { type: string, enum: [verified, likely, ambiguous, none] }
+        review_status: { type: string, enum: [pending_review, needs_review, approved, archived] }
+        user_notes: { type: string, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
+          description: Tag names (auto-created if new)
+
+    Collection:
+      type: object
+      required: [id, slug, name, default_view, auto_created, item_count]
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        icon: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        extraction_instructions: { type: string, nullable: true }
+        workflow_id: { type: string, nullable: true }
+        workflow_slug: { type: string, nullable: true }
+        source_resolution_mode:
+          type: string
+          nullable: true
+          enum: [code_repo, explicit_only, none, null]
+        effective_resolution_mode:
+          type: string
+          enum: [code_repo, explicit_only, none]
+        auto_created: { type: boolean }
+        is_builtin: { type: boolean }
+        default_view: { type: string, enum: [table, gallery] }
+        item_count: { type: integer }
+        notion_bound: { type: boolean }
+
+    ParsingWorkflowWrite:
+      type: object
+      required: [name]
+      properties:
+        slug: { type: string }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, nullable: true }
+        is_default: { type: boolean, default: false }
+        fetch_comments: { type: boolean, default: true }
+        max_comments: { type: integer, default: 40, minimum: 0, maximum: 200 }
+        transcribe_audio: { type: string, enum: [auto, always, never], default: auto }
+        extractor_backend: { type: string, enum: [default, pydantic_ai, cli_agent], default: default }
+        model_override: { type: string, nullable: true }
+        max_agent_turns: { type: integer, default: 10, minimum: 1, maximum: 30 }
+        max_tool_calls: { type: integer, default: 15, minimum: 0, maximum: 50 }
+        allow_multi_item_split: { type: boolean, default: true }
+        two_pass_extract: { type: boolean, default: false }
+        system_prompt_addendum: { type: string, nullable: true }
+        focus_fields:
+          type: array
+          items: { type: string }
+        source_resolution_mode: { type: string, enum: [code_repo, explicit_only, none], default: explicit_only }
+        search_providers:
+          type: array
+          items: { type: string, enum: [github, web] }
+        auto_approve_threshold: { type: string, enum: [never, verified_only, always], default: never }
+        auto_sync_notion: { type: boolean, default: false }
+
+    ParsingWorkflow:
+      allOf:
+        - $ref: "#/components/schemas/ParsingWorkflowWrite"
+        - type: object
+          required: [id, slug, created_at, updated_at]
+          properties:
+            id: { type: string }
+            slug: { type: string }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+
+    NotionBinding:
+      type: object
+      required: [id, collection_id, notion_database_id, property_map, sync_mode, enabled]
+      properties:
+        id: { type: string }
+        collection_id: { type: string }
+        notion_database_id: { type: string }
+        notion_database_name: { type: string, nullable: true }
+        property_map: { type: object, additionalProperties: { type: string } }
+        sync_mode: { type: string, enum: [manual, auto_on_approve, auto_all] }
+        enabled: { type: boolean }
+        schema_warnings:
+          type: array
+          items: { type: string }
+
+    FeedSource:
+      type: object
+      required: [id, name, platform, enabled]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        platform: { type: string }
+        config: { type: object }
+        default_collection_id: { type: string, nullable: true }
+        poll_interval_minutes: { type: integer }
+        enabled: { type: boolean }
+        last_polled_at: { type: string, format: date-time, nullable: true }
+        last_error: { type: string, nullable: true }
