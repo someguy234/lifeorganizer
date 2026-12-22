@@ -176,6 +176,42 @@ describe("LifeOrganizer React Components", () => {
     expect(onSelect).toHaveBeenCalledWith({ kind: "sources" });
   });
 
+  it("CollectionSidebar collapses into an icon rail and expands again", () => {
+    const onSelect = vi.fn();
+    const onToggleCollapsed = vi.fn();
+    const { rerender } = render(
+      <CollectionSidebar
+        collections={MOCK_COLLECTIONS}
+        queuedCount={38}
+        active={{ kind: "all" }}
+        onSelect={onSelect}
+        collapsed={false}
+        onToggleCollapsed={onToggleCollapsed}
+      />
+    );
+
+    expect(screen.getByText("LifeOrganizer")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CollectionSidebar
+        collections={MOCK_COLLECTIONS}
+        queuedCount={38}
+        active={{ kind: "all" }}
+        onSelect={onSelect}
+        collapsed
+        onToggleCollapsed={onToggleCollapsed}
+      />
+    );
+
+    expect(screen.getByRole("complementary")).toHaveAttribute("data-collapsed", "true");
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "By Source URL" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "By Source URL" }));
+    expect(onSelect).toHaveBeenCalledWith({ kind: "sources" });
+  });
+
   it("SourcesView lists item counts per source URL, opens extracted items, and jumps to ingestion job", () => {
     const mockSources: SourceSummary[] = [
       {

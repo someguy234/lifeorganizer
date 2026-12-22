@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, KnowledgeItem } from "../api/client";
 import { CollectionSidebar, NavSection } from "../components/CollectionSidebar";
@@ -13,6 +13,26 @@ import { SourcesView } from "../components/SourcesView";
 import { WorkflowsAndCategoriesSettings } from "../components/WorkflowsAndCategoriesSettings";
 import { NotionSyncSettings } from "../components/NotionSyncSettings";
 import { FeedSourcesSettings } from "../components/FeedSourcesSettings";
+
+const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
+const SIDEBAR_COLLAPSED_KEY = "lifeorg.sidebarCollapsed";
+
+function isMobileViewport() {
+  return typeof window !== "undefined" && window.matchMedia(MOBILE_SIDEBAR_QUERY).matches;
+}
+
+function readDesktopCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readInitialSidebarCollapsed() {
+  if (isMobileViewport()) return true;
+  return readDesktopCollapsed();
+}
 
 export function WorkspacePage({
   authRequired = false,
@@ -31,6 +51,33 @@ export function WorkspacePage({
   const [viewMode, setViewMode] = useState<"table" | "gallery">("table");
   const [selectedItem, setSelectedItem] = useState<KnowledgeItem | null>(null);
   const [focusedJobId, setFocusedJobId] = useState<string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readInitialSidebarCollapsed);
+  const [isMobile, setIsMobile] = useState(isMobileViewport);
+
+  useEffect(() => {
+    const media = window.matchMedia(MOBILE_SIDEBAR_QUERY);
+    function onViewportChange() {
+      const mobile = media.matches;
+      setIsMobile(mobile);
+      setSidebarCollapsed(mobile ? true : readDesktopCollapsed());
+    }
+    media.addEventListener("change", onViewportChange);
+    return () => media.removeEventListener("change", onViewportChange);
+  }, []);
+
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      if (!isMobileViewport()) {
+        try {
+          localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+        } catch {
+          // ignore quota / private mode
+        }
+      }
+      return next;
+    });
+  }
 
   const healthQuery = useQuery({
     queryKey: ["health"],
@@ -122,21 +169,34 @@ export function WorkspacePage({
     nav.kind === "collection" ? collections.find((c) => c.slug === nav.slug) : null;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-900">
+    <div className="relative flex h-screen overflow-hidden bg-slate-50 text-slate-900">
+      {isMobile && !sidebarCollapsed && (
+        <button
+          type="button"
+          aria-label="Close sidebar"
+          className="fixed inset-0 z-30 bg-slate-900/30"
+          onClick={() => setSidebarCollapsed(true)}
+        />
+      )}
+      {isMobile && !sidebarCollapsed && <div className="w-14 shrink-0" aria-hidden />}
       <CollectionSidebar
         collections={collections}
         queuedCount={healthQuery.data?.queued_jobs ?? 0}
         authRequired={authRequired}
         onLogout={onLogout}
         active={nav}
+        collapsed={sidebarCollapsed}
+        overlay={isMobile}
+        onToggleCollapsed={toggleSidebar}
         onSelect={(next) => {
           setNav(next);
           setSelectedTags([]);
           if (next.kind !== "jobs") setFocusedJobId(null);
+          if (isMobile) setSidebarCollapsed(true);
         }}
       />
 
-      <main className="flex-1 overflow-y-auto p-6">
+      <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto max-w-6xl space-y-5">
           <QuickCaptureBar collections={collections} onCaptured={refreshAll} />
 

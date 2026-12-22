@@ -237,6 +237,8 @@ uv run lifeorg feeds poll [--json]
 
 ## Deploy with Docker (Synology or any host)
 
+Full Synology + Tailscale steps, including moving an existing database and Instagram cookies, are in [HOSTING.md](HOSTING.md).
+
 The container serves the API, web UI, background worker, and automatic backups. Persist `/data` so the SQLite database, cookies, cache, and backup archives survive restarts.
 
 ### 1. Configure `.env`
@@ -274,7 +276,7 @@ docker compose ps
 docker compose down
 ```
 
-On Synology Container Manager, create a project from this folder’s `docker-compose.yml`, or build the image from the `Dockerfile` and mount a shared folder at `/data`. Keep the service on LAN or Tailscale. Do not publish port 8765 to the public internet.
+On Synology, follow [HOSTING.md](HOSTING.md): rsync this repo to the mounted `docker` share, place your DB and cookies in `data/`, then start Compose. Keep the service on LAN or Tailscale. Do not publish port 8765 to the public internet.
 
 CLI and mobile shortcuts can keep using the same token:
 
