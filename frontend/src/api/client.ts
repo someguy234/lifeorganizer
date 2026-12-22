@@ -209,8 +209,16 @@ export interface SourceSummary {
 
 const API_BASE = "/api/v1";
 
+export class AuthError extends Error {
+  constructor(message = "Authentication required") {
+    super(message);
+    this.name = "AuthError";
+  }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: "include",
     headers: {
       ...(init?.body instanceof FormData || typeof init?.body === "string" && path.includes("/workflows/import")
         ? {}
@@ -219,6 +227,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     },
     ...init,
   });
+  if (res.status === 401) {
+    if (path !== "/auth/login") {
+      window.dispatchEvent(new Event("lifeorg:unauthorized"));
+      throw new AuthError();
+    }
+  }
   if (!res.ok) {
     const text = await res.text();
     let msg = text;
@@ -240,8 +254,20 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.text()) as unknown as T;
 }
 
+export interface SessionStatus {
+  auth_required: boolean;
+  authenticated: boolean;
+}
+
 export const api = {
   getHealth: () => apiFetch<HealthStatus>("/health"),
+  getSession: () => apiFetch<SessionStatus>("/auth/session"),
+  login: (password: string) =>
+    apiFetch<SessionStatus>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  logout: () => apiFetch<SessionStatus>("/auth/logout", { method: "POST" }),
 
   listSources: (params?: { q?: string; platform?: string }) => {
     const sp = new URLSearchParams();
@@ -262,6 +288,17 @@ export const api = {
     apiFetch<{ moved_items: number; merged_into_id: string }>(`/collections/${sourceId}/merge`, {
       method: "POST",
       body: JSON.stringify({ target_collection_id: targetId }),
+    }),
+  reExtractCollection: (collectionId: string) =>
+    apiFetch<{
+      collection_id: string;
+      collection_slug: string;
+      source_posts: number;
+      queued: number;
+      skipped_already_active: number;
+    }>(`/collections/${collectionId}/re-extract`, {
+      method: "POST",
+      body: JSON.stringify({}),
     }),
 
   listTags: (collection?: string) =>

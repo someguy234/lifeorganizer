@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from lifeorganizer.api.deps import get_db, require_api_auth
 from lifeorganizer.db.models import (
     Collection,
+    IngestionJob,
     KnowledgeItem,
     NotionSyncBinding,
     ParsingWorkflow,
@@ -22,6 +23,11 @@ from lifeorganizer.workflows.service import WorkflowService, slugify
 
 router = APIRouter(prefix="/api/v1", tags=["taxonomy"], dependencies=[Depends(require_api_auth)])
 _workflow_service = WorkflowService()
+
+
+class CollectionReExtractRequest(BaseModel):
+    extractor_backend: Literal["default", "pydantic_ai", "cli_agent"] = "default"
+    user_hint: str | None = None
 
 
 class CollectionCreate(BaseModel):
@@ -170,6 +176,71 @@ def merge_collection(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"moved_items": moved, "merged_into_id": merged.id}
+
+
+_ACTIVE_JOB_STATUSES = ("queued", "fetching", "transcribing", "extracting", "resolving")
+
+
+@router.post("/collections/{collection_id}/re-extract", status_code=status.HTTP_202_ACCEPTED)
+def re_extract_collection(
+    collection_id: str,
+    request: Request,
+    body: CollectionReExtractRequest | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Queue one re_extract job per unique source post in a collection (uses current workflow)."""
+    col = db.scalar(
+        select(Collection).where(
+            (Collection.id == collection_id) | (Collection.slug == collection_id)
+        )
+    )
+    if col is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+
+    payload = body or CollectionReExtractRequest()
+    source_ids = list(
+        db.scalars(
+            select(KnowledgeItem.source_post_id)
+            .where(
+                KnowledgeItem.collection_id == col.id,
+                KnowledgeItem.source_post_id.is_not(None),
+            )
+            .distinct()
+        ).all()
+    )
+    busy_source_ids = set(
+        db.scalars(
+            select(IngestionJob.source_post_id).where(
+                IngestionJob.source_post_id.in_(source_ids),
+                IngestionJob.status.in_(_ACTIVE_JOB_STATUSES),
+            )
+        ).all()
+    )
+
+    queue = request.app.state.queue
+    queued = 0
+    skipped_busy = 0
+    for sp_id in source_ids:
+        if sp_id in busy_source_ids:
+            skipped_busy += 1
+            continue
+        queue.enqueue_re_extract(
+            db,
+            source_post_id=sp_id,
+            extractor_backend=payload.extractor_backend,
+            user_hint=payload.user_hint,
+            suggested_collection_id=col.id,
+            priority=60,
+        )
+        queued += 1
+
+    return {
+        "collection_id": col.id,
+        "collection_slug": col.slug,
+        "source_posts": len(source_ids),
+        "queued": queued,
+        "skipped_already_active": skipped_busy,
+    }
 
 
 @router.get("/tags")

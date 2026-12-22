@@ -123,7 +123,11 @@ def clean_url(url: str) -> str:
                 path = f"/{owner}/{repo}"
                 cleaned_params = []
 
-    return urlunparse((scheme, netloc, path.rstrip("/") if path != "/" else "", "", urlencode(cleaned_params), ""))
+    normalized_path = path.rstrip("/") if path != "/" else ""
+    if netloc.endswith("google.com") and normalized_path in ("/maps/search", "/maps/dir"):
+        normalized_path += "/"
+
+    return urlunparse((scheme, netloc, normalized_path, "", urlencode(cleaned_params), ""))
 
 
 class SsrfSafeHttpClient:

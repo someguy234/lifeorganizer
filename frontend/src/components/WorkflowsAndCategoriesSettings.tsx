@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, GitMerge, Plus, Save, Upload } from "lucide-react";
+import { Download, GitMerge, Plus, RefreshCw, Save, Upload } from "lucide-react";
 import { api, Collection, ParsingWorkflow } from "../api/client";
 
 interface Props {
@@ -57,6 +57,27 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
     setStatusMsg(`Merged ${res.moved_items} items into target collection.`);
     setMergeTargetId("");
     onChanged();
+  }
+
+  async function handleReExtractCollection() {
+    if (!selectedCol) return;
+    const ok = window.confirm(
+      `Re-extract every source post in "${selectedCol.name}" using its current workflow? Approved items are preserved.`
+    );
+    if (!ok) return;
+    setStatusMsg(`Queuing re-extraction for "${selectedCol.name}"…`);
+    try {
+      const res = await api.reExtractCollection(selectedCol.id);
+      const skipped = res.skipped_already_active
+        ? ` ${res.skipped_already_active} already in progress were skipped.`
+        : "";
+      setStatusMsg(
+        `Queued ${res.queued} re-extract job(s) for "${selectedCol.name}" (${res.source_posts} unique source posts).${skipped} Track them in Ingestion Queue.`
+      );
+      onChanged();
+    } catch (err) {
+      setStatusMsg(`Re-extract failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   async function saveWorkflow(wf: ParsingWorkflow) {
@@ -186,6 +207,17 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
           >
             <Save className="h-3.5 w-3.5" /> Save Category Settings
           </button>
+
+          {selectedCol && (
+            <button
+              type="button"
+              onClick={handleReExtractCollection}
+              title="Queue a re-extract job for every source post in this collection, using its current workflow"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Re-extract Collection
+            </button>
+          )}
 
           {selectedCol && collections.length > 1 && (
             <div className="flex items-center gap-2">

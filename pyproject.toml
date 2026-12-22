@@ -29,6 +29,11 @@ dependencies = [
 local-whisper = [
     "faster-whisper>=1.1.0",
 ]
+gdrive = [
+    "google-auth>=2.35.0",
+    "google-auth-oauthlib>=1.2.0",
+    "requests>=2.32.0",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

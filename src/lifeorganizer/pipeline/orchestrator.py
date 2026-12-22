@@ -408,6 +408,7 @@ class PipelineOrchestrator:
                 themes_json=json.dumps([t.strip() for t in draft.themes if t.strip()]),
                 details_markdown=draft.details_markdown,
                 source_url=verification.canonical_url,
+                thumbnail_url=verification.thumbnail_url,
                 source_url_confidence=verification.confidence,
                 candidate_urls_json=json.dumps([c.model_dump() for c in draft.candidate_urls]),
                 source_url_metadata_json=(

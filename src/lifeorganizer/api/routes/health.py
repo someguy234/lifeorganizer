@@ -37,6 +37,7 @@ def get_health(
 
     worker = getattr(request.app.state, "worker", None)
     worker_running = bool(worker and worker.is_running)
+    backup = getattr(request.app.state, "backup_scheduler", None)
     return {
         "status": "ok" if db_ok else "degraded",
         "db_ok": db_ok,
@@ -44,4 +45,9 @@ def get_health(
         "queued_jobs": queued_jobs,
         "active_extractor": settings.extractor_backend,
         "agent_reach_available": is_agent_reach_available(),
+        "auth_required": settings.auth_required,
+        "backup_enabled": settings.backup_enabled,
+        "backup_running": bool(backup and backup.is_running),
+        "last_backup_archive": getattr(backup, "last_archive", None) if backup else None,
+        "last_backup_error": getattr(backup, "last_error", None) if backup else None,
     }

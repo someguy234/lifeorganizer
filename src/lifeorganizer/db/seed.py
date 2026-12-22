@@ -89,6 +89,34 @@ BUILTIN_WORKFLOWS = [
         "auto_sync_notion": False,
     },
     {
+        "slug": "media-recs",
+        "name": "Media Recs (TV, Film & Music)",
+        "description": "Extracts recommended TV shows, films, albums, and tracks with web review lookups and cover/poster thumbnails.",
+        "is_default": False,
+        "fetch_comments": True,
+        "max_comments": 30,
+        "transcribe_audio": "auto",
+        "extractor_backend": "default",
+        "model_override": None,
+        "max_agent_turns": 12,
+        "max_tool_calls": 20,
+        "allow_multi_item_split": True,
+        "two_pass_extract": False,
+        "system_prompt_addendum": (
+            "Extract each recommended TV show, movie, album, artist, song, or podcast as its own item. "
+            "Use web_search to confirm the exact title, release year, streaming/listening platform, and "
+            "critic/audience review scores (IMDb, Rotten Tomatoes, Letterboxd, Metacritic, RateYourMusic, Pitchfork). "
+            "Set source_url to the canonical IMDb, Letterboxd, Spotify, Bandcamp, or Wikipedia page so cover/poster art can be fetched."
+        ),
+        "focus_fields_json": json.dumps(
+            ["title", "summary_what", "summary_good_for", "details_markdown", "source_url", "tags"]
+        ),
+        "source_resolution_mode": "code_repo",
+        "search_providers_json": json.dumps(["web"]),
+        "auto_approve_threshold": "never",
+        "auto_sync_notion": False,
+    },
+    {
         "slug": "default-general",
         "name": "Default General Workflow",
         "description": "Balanced fallback workflow assigned to auto-created and newly added collections.",
@@ -217,9 +245,21 @@ def seed_defaults(session: Session) -> None:
     session.flush()
 
 
+def _ensure_column_migrations(engine: Engine) -> None:
+    """Idempotently add new nullable columns to existing SQLite databases."""
+    with engine.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(knowledge_items)").fetchall()
+        }
+        if "thumbnail_url" not in cols:
+            conn.exec_driver_sql("ALTER TABLE knowledge_items ADD COLUMN thumbnail_url TEXT")
+
+
 def init_database(engine: Engine) -> None:
     """Create schema tables, FTS5 virtual table, and seed built-in defaults idempotently."""
     Base.metadata.create_all(engine)
+    _ensure_column_migrations(engine)
     ensure_fts_table(engine)
     with Session(engine) as session:
         seed_defaults(session)

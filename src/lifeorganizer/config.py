@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import dotenv_values
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +53,35 @@ class Settings(BaseSettings):
     host: str = Field(default="127.0.0.1", validation_alias="LIFEORG_HOST")
     port: int = Field(default=8765, validation_alias="LIFEORG_PORT")
     api_token: str | None = Field(default=None, validation_alias="LIFEORG_API_TOKEN")
+    session_days: int = Field(default=30, ge=1, le=365, validation_alias="LIFEORG_SESSION_DAYS")
+    frontend_dist: Path | None = Field(default=None, validation_alias="LIFEORG_FRONTEND_DIST")
+
+    # Automatic backups
+    backup_enabled: bool = Field(default=False, validation_alias="LIFEORG_BACKUP_ENABLED")
+    backup_dir: Path = Field(default=Path("data/backups"), validation_alias="LIFEORG_BACKUP_DIR")
+    backup_interval_hours: float = Field(
+        default=24.0, gt=0, validation_alias="LIFEORG_BACKUP_INTERVAL_HOURS"
+    )
+    backup_keep: int = Field(default=14, ge=1, validation_alias="LIFEORG_BACKUP_KEEP")
+    backup_on_start: bool = Field(default=True, validation_alias="LIFEORG_BACKUP_ON_START")
+    backup_mirror_dir: Path | None = Field(
+        default=None, validation_alias="LIFEORG_BACKUP_MIRROR_DIR"
+    )
+    gdrive_folder_id: str | None = Field(
+        default=None, validation_alias="LIFEORG_GDRIVE_FOLDER_ID"
+    )
+    gdrive_service_account_file: Path | None = Field(
+        default=None, validation_alias="LIFEORG_GDRIVE_SERVICE_ACCOUNT_FILE"
+    )
+    gdrive_client_id: str | None = Field(
+        default=None, validation_alias="LIFEORG_GDRIVE_CLIENT_ID"
+    )
+    gdrive_client_secret: str | None = Field(
+        default=None, validation_alias="LIFEORG_GDRIVE_CLIENT_SECRET"
+    )
+    gdrive_refresh_token: str | None = Field(
+        default=None, validation_alias="LIFEORG_GDRIVE_REFRESH_TOKEN"
+    )
 
     # AI Extraction Agent
     extractor_backend: Literal["pydantic_ai", "cli_agent"] = Field(
@@ -112,9 +141,38 @@ class Settings(BaseSettings):
         default=1.5, validation_alias="LIFEORG_WORKER_POLL_INTERVAL"
     )
 
+    @field_validator(
+        "api_token",
+        "gdrive_folder_id",
+        "gdrive_client_id",
+        "gdrive_client_secret",
+        "gdrive_refresh_token",
+        "notion_api_key",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
+
     @property
     def sqlite_url(self) -> str:
         return f"sqlite:///{self.db_path}"
+
+    @property
+    def auth_required(self) -> bool:
+        return bool(self.api_token and self.api_token.strip())
+
+    @property
+    def gdrive_configured(self) -> bool:
+        if not self.gdrive_folder_id:
+            return False
+        if self.gdrive_service_account_file:
+            return True
+        return bool(
+            self.gdrive_client_id and self.gdrive_client_secret and self.gdrive_refresh_token
+        )
 
     def export_provider_env(self) -> None:
         """Ensure AI provider API keys from Settings are visible in os.environ for pydantic-ai."""

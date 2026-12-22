@@ -111,6 +111,7 @@ class JobQueue:
         source_post_id: str,
         extractor_backend: str = "default",
         user_hint: str | None = None,
+        suggested_collection_id: str | None = None,
         priority: int = 40,
     ) -> IngestionJob:
         source = session.get(SourcePost, source_post_id)
@@ -123,6 +124,7 @@ class JobQueue:
             priority=priority,
             extractor_backend=extractor_backend,
             user_hint=user_hint,
+            suggested_collection_id=suggested_collection_id,
             last_stage_completed="fetched",
             run_after=utcnow(),
         )

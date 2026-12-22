@@ -86,6 +86,37 @@ workflows:
     auto_approve_threshold: never
     auto_sync_notion: false
 
+  - slug: media-recs
+    name: Media Recs (TV, Film & Music)
+    description: Extracts recommended TV shows, films, albums, and tracks with web review lookups and cover/poster thumbnails.
+    is_default: false
+    fetch_comments: true
+    max_comments: 30
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 12
+    max_tool_calls: 20
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: >
+      Extract each recommended TV show, movie, album, artist, song, or podcast as its own item.
+      Use web_search to confirm the exact title, release year, streaming/listening platform, and
+      critic/audience review scores (IMDb, Rotten Tomatoes, Letterboxd, Metacritic, RateYourMusic, Pitchfork).
+      Set source_url to the canonical IMDb, Letterboxd, Spotify, Bandcamp, or Wikipedia page so cover/poster art can be fetched.
+    focus_fields:
+      - title
+      - summary_what
+      - summary_good_for
+      - details_markdown
+      - source_url
+      - tags
+    source_resolution_mode: code_repo
+    search_providers:
+      - web
+    auto_approve_threshold: never
+    auto_sync_notion: false
+
   - slug: default-general
     name: Default General Workflow
     description: Balanced fallback workflow assigned to auto-created and newly added collections.

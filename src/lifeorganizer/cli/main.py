@@ -11,6 +11,7 @@ import uvicorn
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from lifeorganizer.backup.service import run_backup
 from lifeorganizer.config import Settings, get_settings
 from lifeorganizer.db.dedupe import dedupe_knowledge_items_by_source_url
 from lifeorganizer.db.engine import create_db_engine, create_session_factory
@@ -64,6 +65,70 @@ def _open_db(db_path: Path | None = None) -> tuple[Settings, object, object]:
     engine = create_db_engine(settings.db_path)
     init_database(engine)
     return settings, engine, create_session_factory(engine)
+
+
+@app.command()
+def backup(
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output"),
+) -> None:
+    """Create a consistent SQLite backup archive and upload it when Drive is configured."""
+    settings = get_settings()
+    result = run_backup(settings)
+    payload = {
+        "archive_path": str(result.archive_path),
+        "mirrored_path": str(result.mirrored_path) if result.mirrored_path else None,
+        "drive_file_id": result.drive_file_id,
+        "pruned_local": result.pruned_local,
+        "pruned_drive": result.pruned_drive,
+        "warnings": result.warnings,
+    }
+    _emit(payload, as_json=json_out)
+
+
+@app.command("gdrive-auth")
+def gdrive_auth(
+    client_id: str | None = typer.Option(None, help="OAuth client ID (defaults to LIFEORG_GDRIVE_CLIENT_ID)"),
+    client_secret: str | None = typer.Option(
+        None, help="OAuth client secret (defaults to LIFEORG_GDRIVE_CLIENT_SECRET)"
+    ),
+    port: int = typer.Option(8766, help="Local redirect port for the OAuth browser flow"),
+) -> None:
+    """Open a browser once to authorize Google Drive and print a refresh token."""
+    try:
+        from google_auth_oauthlib.flow import InstalledAppFlow
+    except ImportError as exc:
+        typer.echo("Install the gdrive extra first: uv sync --extra gdrive", err=True)
+        raise typer.Exit(1) from exc
+
+    settings = get_settings()
+    cid = client_id or settings.gdrive_client_id
+    secret = client_secret or settings.gdrive_client_secret
+    if not cid or not secret:
+        typer.echo(
+            "Set LIFEORG_GDRIVE_CLIENT_ID and LIFEORG_GDRIVE_CLIENT_SECRET, "
+            "or pass --client-id and --client-secret.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+    flow = InstalledAppFlow.from_client_config(
+        {
+            "installed": {
+                "client_id": cid,
+                "client_secret": secret,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "redirect_uris": [f"http://127.0.0.1:{port}/"],
+            }
+        },
+        scopes=["https://www.googleapis.com/auth/drive.file"],
+    )
+    creds = flow.run_local_server(port=port, prompt="consent", access_type="offline")
+    if not creds.refresh_token:
+        typer.echo("Google did not return a refresh token. Re-run and grant consent.", err=True)
+        raise typer.Exit(1)
+    typer.echo("Add this to .env, then restart the container:")
+    typer.echo(f"LIFEORG_GDRIVE_REFRESH_TOKEN={creds.refresh_token}")
 
 
 @app.command()

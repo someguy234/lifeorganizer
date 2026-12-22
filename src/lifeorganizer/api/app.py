@@ -11,7 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from lifeorganizer.api.routes import feeds, health, ingest, items, notion, taxonomy, workflows
+from lifeorganizer.api.routes import auth, feeds, health, ingest, items, notion, taxonomy, workflows
+from lifeorganizer.backup.scheduler import BackupScheduler
 from lifeorganizer.config import Settings, get_settings
 from lifeorganizer.db.engine import create_db_engine, create_session_factory
 from lifeorganizer.db.seed import init_database
@@ -52,14 +53,19 @@ def create_app(
         concurrency=cfg.worker_concurrency,
         poll_interval_sec=cfg.worker_poll_interval_sec,
     )
+    backup_scheduler = BackupScheduler(cfg) if cfg.backup_enabled else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if start_worker:
             await worker.start()
+        if start_worker and backup_scheduler is not None:
+            await backup_scheduler.start()
         try:
             yield
         finally:
+            if backup_scheduler is not None:
+                await backup_scheduler.stop()
             if start_worker:
                 await worker.stop()
             engine.dispose()
@@ -77,6 +83,7 @@ def create_app(
     app.state.worker = worker
     app.state.feed_poller = feed_poller
     app.state.notion_publisher = pub
+    app.state.backup_scheduler = backup_scheduler
 
     app.add_middleware(
         CORSMiddleware,
@@ -88,6 +95,7 @@ def create_app(
 
     for router in (
         health.router,
+        auth.router,
         ingest.router,
         items.router,
         taxonomy.router,
@@ -98,7 +106,11 @@ def create_app(
         app.include_router(router)
 
     # Mount compiled Vite SPA bundle when available (T061)
-    dist_path = frontend_dist_dir or (Path(__file__).resolve().parents[3] / "frontend" / "dist")
+    dist_path = (
+        frontend_dist_dir
+        or cfg.frontend_dist
+        or (Path(__file__).resolve().parents[3] / "frontend" / "dist")
+    )
     index_html = dist_path / "index.html"
     if index_html.is_file():
         assets_dir = dist_path / "assets"

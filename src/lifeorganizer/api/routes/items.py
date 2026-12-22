@@ -68,7 +68,7 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
         "original_post_url": src.canonical_url if src else "",
         "platform": src.platform if src else "web",
         "author_handle": src.author_handle if src else None,
-        "thumbnail_url": src.thumbnail_url if src else None,
+        "thumbnail_url": item.thumbnail_url or (src.thumbnail_url if src else None),
         "provenance_timestamp_sec": item.provenance_timestamp_sec,
         "review_status": item.review_status,
         "user_notes": item.user_notes,

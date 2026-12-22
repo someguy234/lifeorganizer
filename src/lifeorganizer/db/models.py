@@ -279,6 +279,7 @@ class KnowledgeItem(Base):
     themes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     details_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    thumbnail_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_url_confidence: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
     candidate_urls_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     source_url_metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)

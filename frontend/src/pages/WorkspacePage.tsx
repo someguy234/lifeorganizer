@@ -14,7 +14,13 @@ import { WorkflowsAndCategoriesSettings } from "../components/WorkflowsAndCatego
 import { NotionSyncSettings } from "../components/NotionSyncSettings";
 import { FeedSourcesSettings } from "../components/FeedSourcesSettings";
 
-export function WorkspacePage() {
+export function WorkspacePage({
+  authRequired = false,
+  onLogout,
+}: {
+  authRequired?: boolean;
+  onLogout?: () => void;
+}) {
   const qc = useQueryClient();
   const [nav, setNav] = useState<NavSection>({ kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
@@ -120,6 +126,8 @@ export function WorkspacePage() {
       <CollectionSidebar
         collections={collections}
         queuedCount={healthQuery.data?.queued_jobs ?? 0}
+        authRequired={authRequired}
+        onLogout={onLogout}
         active={nav}
         onSelect={(next) => {
           setNav(next);

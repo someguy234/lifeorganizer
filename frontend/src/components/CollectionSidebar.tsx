@@ -4,6 +4,7 @@ import {
   BookOpen,
   Layers,
   Link2,
+  LogOut,
   Microscope,
   Rss,
   Settings,
@@ -27,9 +28,18 @@ interface Props {
   queuedCount: number;
   active: NavSection;
   onSelect: (nav: NavSection) => void;
+  authRequired?: boolean;
+  onLogout?: () => void;
 }
 
-export function CollectionSidebar({ collections, queuedCount, active, onSelect }: Props) {
+export function CollectionSidebar({
+  collections,
+  queuedCount,
+  active,
+  onSelect,
+  authRequired = false,
+  onLogout,
+}: Props) {
   const isSelected = (kind: NavSection["kind"], slug?: string) => {
     if (active.kind !== kind) return false;
     if (kind === "collection" && active.kind === "collection") {
@@ -167,6 +177,13 @@ export function CollectionSidebar({ collections, queuedCount, active, onSelect }
             <Rss className="h-4 w-4" /> Feed Sync & Import
           </span>
         </button>
+        {authRequired && onLogout && (
+          <button type="button" className={navBtn(false)} onClick={onLogout}>
+            <span className="flex items-center gap-2">
+              <LogOut className="h-4 w-4" /> Sign out
+            </span>
+          </button>
+        )}
       </div>
     </aside>
   );

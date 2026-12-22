@@ -116,7 +116,8 @@ Copy `.env.example` → `.env`. Values can also be set in the shell. Settings ar
 | `LIFEORG_CACHE_DIR` | `data/cache` | Temp audio / download cache |
 | `LIFEORG_HOST` | `127.0.0.1` | Bind host for `lifeorg serve` |
 | `LIFEORG_PORT` | `8765` | Bind port |
-| `LIFEORG_API_TOKEN` | _(empty)_ | Optional bearer token for API auth (LAN / Tailscale) |
+| `LIFEORG_API_TOKEN` | _(empty)_ | Shared password / bearer token. When set, the web UI requires login and API calls need the session cookie or `Authorization: Bearer …` |
+| `LIFEORG_SESSION_DAYS` | `30` | How long a browser login cookie stays valid |
 
 ### AI extraction agent
 
@@ -160,6 +161,26 @@ Copy `.env.example` → `.env`. Values can also be set in the shell. Settings ar
 | `LIFEORG_WORKER_CONCURRENCY` | `2` | Parallel job workers |
 | `LIFEORG_WORKER_POLL_INTERVAL` | `1.5` | Seconds between queue polls when idle |
 
+### Automatic backups
+
+Docker enables backups by default. The app writes a consistent SQLite snapshot on startup and then on `LIFEORG_BACKUP_INTERVAL_HOURS`. You do not need to copy the live `.db` / `-wal` files yourself.
+
+| Variable | Default | Description |
+|---|---|---|
+| `LIFEORG_BACKUP_ENABLED` | `false` (`true` in Docker) | Run the background backup scheduler |
+| `LIFEORG_BACKUP_DIR` | `data/backups` | Local archive directory |
+| `LIFEORG_BACKUP_INTERVAL_HOURS` | `24` | Hours between automatic backups |
+| `LIFEORG_BACKUP_KEEP` | `14` | How many archives to retain locally and on Drive |
+| `LIFEORG_BACKUP_ON_START` | `true` | Snapshot immediately when the server starts |
+| `LIFEORG_BACKUP_MIRROR_DIR` | — | Optional second directory, e.g. a Synology share already handled by Cloud Sync |
+| `LIFEORG_GDRIVE_FOLDER_ID` | — | Google Drive folder ID that should receive archives |
+| `LIFEORG_GDRIVE_CLIENT_ID` | — | Desktop OAuth client ID for a personal Google account |
+| `LIFEORG_GDRIVE_CLIENT_SECRET` | — | Desktop OAuth client secret |
+| `LIFEORG_GDRIVE_REFRESH_TOKEN` | — | Token printed by `lifeorg gdrive-auth` |
+| `LIFEORG_GDRIVE_SERVICE_ACCOUNT_FILE` | — | Service-account JSON path, for a Google Workspace Shared Drive |
+
+A Google **API key** cannot upload files to Drive. For a personal Gmail account, use the OAuth refresh-token flow below. After that one-time setup, uploads run automatically.
+
 ---
 
 ## CLI reference
@@ -171,6 +192,8 @@ All commands are invoked as `uv run lifeorg <command>`.
 ```bash
 uv run lifeorg init                          # create/seed DB
 uv run lifeorg serve --host 127.0.0.1 --port 8765
+uv run lifeorg backup --json
+uv run lifeorg gdrive-auth
 uv run lifeorg serve --no-worker             # API/UI only; run worker separately
 uv run lifeorg worker --concurrency 2
 uv run lifeorg worker --once                 # drain queue and exit
@@ -209,6 +232,99 @@ uv run lifeorg collections merge SOURCE_SLUG --into coding
 uv run lifeorg sync notion [--collection coding] [--dry-run] [--json]
 uv run lifeorg feeds poll [--json]
 ```
+
+---
+
+## Deploy with Docker (Synology or any host)
+
+The container serves the API, web UI, background worker, and automatic backups. Persist `/data` so the SQLite database, cookies, cache, and backup archives survive restarts.
+
+### 1. Configure `.env`
+
+```bash
+cp .env.example .env
+```
+
+Set at least:
+
+- `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
+- `LIFEORG_API_TOKEN` to a long random password
+
+Generate a token:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+If you use Instagram cookies, put the Netscape file at `data/instagram_cookies.txt`. The container reads `/data/instagram_cookies.txt`.
+
+### 2. Build and start
+
+```bash
+docker compose up -d --build
+```
+
+Open `http://<nas-or-host>:8765` and sign in with `LIFEORG_API_TOKEN`.
+
+Useful commands:
+
+```bash
+docker compose logs -f
+docker compose ps
+docker compose down
+```
+
+On Synology Container Manager, create a project from this folder’s `docker-compose.yml`, or build the image from the `Dockerfile` and mount a shared folder at `/data`. Keep the service on LAN or Tailscale. Do not publish port 8765 to the public internet.
+
+CLI and mobile shortcuts can keep using the same token:
+
+```bash
+curl -H "Authorization: Bearer $LIFEORG_API_TOKEN" http://127.0.0.1:8765/api/v1/health
+```
+
+`/api/v1/health` stays unauthenticated so Docker health checks work. All other API routes require the login cookie or bearer token when `LIFEORG_API_TOKEN` is set.
+
+### 3. Automatic offsite backup to Google Drive
+
+1. In Google Cloud Console, create a project and enable the **Google Drive API**.
+2. Configure the OAuth consent screen for your account.
+3. Create an OAuth client of type **Desktop app**.
+4. Put the client ID and secret in `.env`:
+
+```bash
+LIFEORG_GDRIVE_FOLDER_ID=your-drive-folder-id
+LIFEORG_GDRIVE_CLIENT_ID=....apps.googleusercontent.com
+LIFEORG_GDRIVE_CLIENT_SECRET=...
+```
+
+The folder ID is the last part of the Drive folder URL.
+
+5. On a machine with a browser, run the one-time consent flow:
+
+```bash
+uv sync --extra gdrive
+uv run lifeorg gdrive-auth
+```
+
+6. Copy the printed `LIFEORG_GDRIVE_REFRESH_TOKEN` into the NAS `.env`, then restart:
+
+```bash
+docker compose up -d
+```
+
+The container image already includes the Google Drive client libraries. After restart, each automatic backup is written under `data/backups/` and uploaded to that Drive folder. Older archives beyond `LIFEORG_BACKUP_KEEP` are pruned locally and on Drive.
+
+If you prefer not to use the Drive API, set `LIFEORG_BACKUP_MIRROR_DIR` to a folder that Synology Cloud Sync already copies to Google Drive.
+
+Manual snapshot, if you ever want one:
+
+```bash
+docker compose exec lifeorganizer uv run lifeorg backup --json
+```
+
+### Restore
+
+Stop the container, extract `lifeorganizer.db` from a `lifeorganizer-backup-*.tar.gz` archive into `data/`, then start the container again. Cookie files, if present, are stored under `cookies/` inside the archive.
 
 ---
 
