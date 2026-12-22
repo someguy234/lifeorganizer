@@ -43,8 +43,8 @@ class _FakeEvaluatorAgent:
 def _seed_needs_review_item(session) -> tuple[KnowledgeItem, SourcePost, IngestionJob]:
     col = session.query(Collection).filter(Collection.slug == "coding").first()
     sp = SourcePost(
-        canonical_url="https://www.instagram.com/reel/DhIRYTRolXX/",
-        submitted_url="https://www.instagram.com/reel/DhIRYTRolXX/",
+        canonical_url="https://www.instagram.com/reel/ABC123xyz/",
+        submitted_url="https://www.instagram.com/reel/ABC123xyz/",
         platform="instagram",
         title="Video by morensaraev",
         caption_text="It's called RIP GPT 6.3 Astra, a free open-source GitHub repo.",

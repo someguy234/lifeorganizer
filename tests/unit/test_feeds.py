@@ -203,7 +203,7 @@ async def test_instagram_saved_collection_url_extracts_id(tmp_path: Path) -> Non
     engine, sf = _make_db(tmp_path)
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v1/feed/collection/18044216306327930/posts/"
+        assert request.url.path == "/api/v1/feed/collection/12345678901234567/posts/"
         assert request.headers.get("x-requested-with") == "XMLHttpRequest"
         return httpx.Response(
             200,
@@ -226,7 +226,7 @@ async def test_instagram_saved_collection_url_extracts_id(tmp_path: Path) -> Non
             name="IG Coding URL",
             platform="instagram_saved",
             config_json=json.dumps(
-                {"collection_name": "https://www.instagram.com/user/saved/coding/18044216306327930/"}
+                {"collection_name": "https://www.instagram.com/user/saved/coding/12345678901234567/"}
             ),
         )
         session.add(feed)

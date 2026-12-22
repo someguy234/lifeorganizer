@@ -81,13 +81,13 @@ describe("LifeOrganizer React Components", () => {
     const html = `
       <ul>
         <li><a href="https://github.com/microsoft/TokenEconomizer">TokenEconomizer</a></li>
-        <li><a href="https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/?a=1&amp;b=2">Reel</a></li>
+        <li><a href="https://www.instagram.com/example_creator/reel/ABC123xyz/?a=1&amp;b=2">Reel</a></li>
         <li><a href="https://github.com/microsoft/TokenEconomizer">Duplicate</a></li>
       </ul>
     `;
     expect(extractUrlsFromInput(html)).toEqual([
       "https://github.com/microsoft/TokenEconomizer",
-      "https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/?a=1&b=2",
+      "https://www.instagram.com/example_creator/reel/ABC123xyz/?a=1&b=2",
     ]);
 
     const batchSpy = vi.spyOn(api, "ingestBatch").mockResolvedValue({
@@ -113,7 +113,7 @@ describe("LifeOrganizer React Components", () => {
       expect(batchSpy).toHaveBeenCalledWith(
         [
           "https://github.com/microsoft/TokenEconomizer",
-          "https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/?a=1&b=2",
+          "https://www.instagram.com/example_creator/reel/ABC123xyz/?a=1&b=2",
         ],
         undefined,
         "default"
@@ -216,9 +216,9 @@ describe("LifeOrganizer React Components", () => {
     const mockSources: SourceSummary[] = [
       {
         id: "src-1",
-        canonical_url: "https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/",
+        canonical_url: "https://www.instagram.com/example_creator/reel/ABC123xyz/",
         platform: "instagram",
-        title: "Video by nick_saraev",
+        title: "Video by example_creator",
         item_count: 1,
         items: [
           {

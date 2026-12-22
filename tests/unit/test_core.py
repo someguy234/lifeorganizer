@@ -179,10 +179,10 @@ def test_url_verifier_rejects_social_post_as_source_url():
     async def run():
         verifier = UrlVerifier()
         res = await verifier.verify(
-            url="https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/",
+            url="https://www.instagram.com/example_creator/reel/ABC123xyz/",
             agent_confidence="verified",
             mode="code_repo",
-            original_post_url="https://www.instagram.com/nick_saraev/reel/DggifcVhy1l/",
+            original_post_url="https://www.instagram.com/example_creator/reel/ABC123xyz/",
         )
         assert res.canonical_url is None
         assert res.confidence == "none"

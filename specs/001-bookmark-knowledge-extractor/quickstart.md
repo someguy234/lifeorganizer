@@ -8,12 +8,12 @@ This guide documents how to set up, run, and validate the Centralized Bookmark &
 
 ## Prerequisites
 
-- **Python 3.12+** and **`uv`** (already installed at `/home/matt/.local/bin/uv`)
+- **Python 3.12+** and **`uv`**
 - **Node.js 20+** and **`npm`** (for building/running the React frontend)
-- **`ffmpeg`** (already installed at `/usr/bin/ffmpeg`; required for Instagram/video audio extraction)
+- **`ffmpeg`** (required for Instagram/video audio extraction)
 - **One AI extraction backend**:
   - *Option A (Direct API)*: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` (+ optional `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY`, optional `GITHUB_TOKEN`)
-  - *Option B (Local CLI Agent Harness)*: Authenticated `claude` CLI (already installed at `/home/matt/.local/bin/claude`) with `LIFEORG_EXTRACTOR_BACKEND=cli_agent`
+  - *Option B (Local CLI Agent Harness)*: Authenticated `claude` CLI on `PATH` with `LIFEORG_EXTRACTOR_BACKEND=cli_agent`
 - **Optional**:
   - `OPENAI_API_KEY` or `GROQ_API_KEY` for API audio transcription (or `uv sync --extra local-whisper` for offline `faster-whisper`)
   - `NOTION_API_KEY` for optional Notion database sync
