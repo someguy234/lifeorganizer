@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
@@ -10,6 +11,13 @@ from sqlalchemy.orm import Session
 from lifeorganizer.adapters.base import NON_RETRYABLE_FETCH_ERRORS
 from lifeorganizer.adapters.registry import AdapterRegistry
 from lifeorganizer.db.models import IngestionJob, SourceArtifact, SourcePost, utcnow
+from lifeorganizer.pipeline.content import (
+    ContentSourceType,
+    ContentType,
+    build_content_canonical_url,
+    normalize_submitted_content,
+    parse_author,
+)
 
 STALE_LEASE_MINUTES = 10
 NON_RETRYABLE_ERROR_CODES = frozenset(NON_RETRYABLE_FETCH_ERRORS)
@@ -89,6 +97,140 @@ class JobQueue:
                     source_method="manual",
                 )
             )
+
+        job = IngestionJob(
+            source_post_id=source_post.id,
+            job_type="full_ingest",
+            status="queued",
+            priority=priority,
+            extractor_backend=extractor_backend,
+            user_hint=user_hint,
+            suggested_collection_id=suggested_collection_id,
+            run_after=utcnow(),
+        )
+        session.add(job)
+        session.flush()
+        return source_post, job, False
+
+    def enqueue_content(
+        self,
+        session: Session,
+        *,
+        content: str,
+        title: str | None = None,
+        author: str | None = None,
+        source_type: ContentSourceType = "text",
+        content_type: ContentType = "auto",
+        source_url: str | None = None,
+        external_id: str | None = None,
+        published_at: datetime | None = None,
+        user_hint: str | None = None,
+        suggested_collection_id: str | None = None,
+        extractor_backend: str = "default",
+        force_reprocess: bool = False,
+        priority: int = 50,
+    ) -> tuple[SourcePost, IngestionJob | None, bool]:
+        """Normalize and enqueue direct content (e.g. email body, newsletter, note).
+
+        Returns (source_post, job_or_existing, is_duplicate).
+        """
+        normalized_text, explicit_urls, resolved_type = normalize_submitted_content(
+            content, content_type=content_type
+        )
+        if not normalized_text:
+            raise ValueError("Content must not be empty")
+
+        clean_title = title.strip()[:500] if title and title.strip() else None
+        author_name, author_handle = parse_author(author)
+        clean_ext_id = external_id.strip()[:255] if external_id and external_id.strip() else None
+
+        canonical_url, submitted_url = build_content_canonical_url(
+            source_type,
+            normalized_text=normalized_text,
+            title=clean_title,
+            external_id=clean_ext_id,
+            source_url=source_url,
+        )
+
+        existing = session.scalar(
+            select(SourcePost).where(SourcePost.canonical_url == canonical_url)
+        )
+        artifact_meta = json.dumps(
+            {
+                "explicit_urls": explicit_urls,
+                "content_type": resolved_type,
+                "source_type": source_type,
+            }
+        )
+
+        if existing is not None:
+            if not force_reprocess:
+                latest_job = session.scalar(
+                    select(IngestionJob)
+                    .where(IngestionJob.source_post_id == existing.id)
+                    .order_by(IngestionJob.created_at.desc())
+                    .limit(1)
+                )
+                return existing, latest_job, True
+
+            if clean_title:
+                existing.title = clean_title
+            if author_name:
+                existing.author_name = author_name
+            if author_handle:
+                existing.author_handle = author_handle
+            if clean_ext_id:
+                existing.external_id = clean_ext_id
+            if published_at:
+                existing.published_at = published_at
+            existing.caption_text = normalized_text
+
+            session.add(
+                SourceArtifact(
+                    source_post_id=existing.id,
+                    artifact_type="submitted_content",
+                    content_text=normalized_text,
+                    structured_json=artifact_meta,
+                    source_method=f"direct_{source_type}",
+                )
+            )
+            job = IngestionJob(
+                source_post_id=existing.id,
+                job_type="re_extract",
+                status="queued",
+                priority=priority,
+                extractor_backend=extractor_backend,
+                user_hint=user_hint,
+                suggested_collection_id=suggested_collection_id,
+                run_after=utcnow(),
+            )
+            session.add(job)
+            session.flush()
+            return existing, job, False
+
+        source_post = SourcePost(
+            canonical_url=canonical_url,
+            submitted_url=submitted_url,
+            platform=source_type,
+            external_id=clean_ext_id,
+            author_name=author_name,
+            author_handle=author_handle,
+            title=clean_title,
+            caption_text=normalized_text,
+            published_at=published_at,
+        )
+        session.add(source_post)
+        session.flush()
+
+        session.add(
+            SourceArtifact(
+                source_post_id=source_post.id,
+                artifact_type="submitted_content",
+                content_text=normalized_text,
+                structured_json=artifact_meta,
+                source_method=f"direct_{source_type}",
+            )
+        )
 
         job = IngestionJob(
             source_post_id=source_post.id,

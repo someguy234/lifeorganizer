@@ -13,12 +13,17 @@ from lifeorganizer.extraction.base import (
     ExtractionResult,
     NormalizedSourceContext,
 )
-from lifeorganizer.extraction.prompts import build_system_prompt, build_user_prompt
+from lifeorganizer.extraction.prompts import (
+    DEFAULT_INLINE_CAPTION_LIMIT,
+    build_system_prompt,
+    build_user_prompt,
+)
 from lifeorganizer.extraction.tools import (
     AgentToolDeps,
     fetch_url,
     list_collections_and_instructions,
     read_comments,
+    read_source_text,
     read_transcript_slice,
     search_existing_tags,
     search_github_repos,
@@ -58,6 +63,7 @@ class PydanticAIExtractorAgent:
         workflow: ParsingWorkflowConfig | None,
         has_transcript: bool,
         has_comments: bool,
+        has_long_source_text: bool = False,
     ) -> Agent[AgentToolDeps, ExtractionResult]:
         tools: list[Any] = [
             list_collections_and_instructions,
@@ -66,6 +72,8 @@ class PydanticAIExtractorAgent:
         ]
         if has_transcript:
             tools.extend([read_transcript_slice, search_transcript])
+        if has_long_source_text:
+            tools.append(read_source_text)
         if has_comments:
             tools.append(read_comments)
 
@@ -118,6 +126,7 @@ class PydanticAIExtractorAgent:
             workflow=workflow,
             has_transcript=bool(source.transcript_text or source.transcript_segments),
             has_comments=bool(source.comments),
+            has_long_source_text=len(source.caption_text or "") > DEFAULT_INLINE_CAPTION_LIMIT,
         )
         deps = AgentToolDeps(
             source=source,

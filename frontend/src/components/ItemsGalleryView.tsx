@@ -1,5 +1,5 @@
 import { ExternalLink, GitBranch } from "lucide-react";
-import { KnowledgeItem, TAG_COLOR_CLASSES } from "../api/client";
+import { isHttpUrl, KnowledgeItem, TAG_COLOR_CLASSES } from "../api/client";
 
 interface Props {
   items: KnowledgeItem[];
@@ -81,15 +81,19 @@ export function ItemsGalleryView({ items, onSelect }: Props) {
               ) : (
                 <span className="text-slate-400">{item.collection_slug}</span>
               )}
-              <a
-                href={item.original_post_url}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800"
-              >
-                <ExternalLink className="h-3 w-3" /> Post
-              </a>
+              {isHttpUrl(item.original_post_url) ? (
+                <a
+                  href={item.original_post_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800"
+                >
+                  <ExternalLink className="h-3 w-3" /> Post
+                </a>
+              ) : (
+                <span className="truncate text-slate-500">{item.source_title || item.platform}</span>
+              )}
             </div>
           </div>
         </div>

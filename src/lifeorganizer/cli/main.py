@@ -274,6 +274,122 @@ def add(
     _emit(result, as_json=json_out)
 
 
+@app.command("add-content")
+def add_content(
+    content: str | None = typer.Argument(
+        None, help="Content text (omit to read from --file or stdin)"
+    ),
+    file: Path | None = typer.Option(
+        None, "--file", "-f", exists=True, help="Read content body from a file"
+    ),
+    title: str | None = typer.Option(None, "--title", "-t", help="Optional title or email subject"),
+    author: str | None = typer.Option(None, "--author", help="Optional author or email sender"),
+    source_type: str = typer.Option(
+        "text", "--source-type", help="email | newsletter | note | text"
+    ),
+    content_type: str = typer.Option(
+        "auto", "--content-type", help="auto | plain | markdown | html"
+    ),
+    source_url: str | None = typer.Option(None, "--source-url", help="Optional reference URL"),
+    external_id: str | None = typer.Option(
+        None, "--external-id", help="Optional stable external ID (e.g. email Message-ID)"
+    ),
+    collection: str | None = typer.Option(None, "--collection", help="Suggested collection slug"),
+    hint: str | None = typer.Option(None, "--hint", help="Optional extraction hint"),
+    backend: str = typer.Option("default", "--backend", help="default | pydantic_ai | cli_agent"),
+    force: bool = typer.Option(False, "--force", help="Force re-extraction if duplicate"),
+    wait: bool = typer.Option(False, "--wait", help="Process job immediately and print results"),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON output"),
+) -> None:
+    """Enqueue raw content (such as an email body, newsletter, or note) for extraction."""
+    import sys
+
+    if file is not None:
+        raw_content = file.read_text(encoding="utf-8", errors="replace")
+    elif content is not None:
+        raw_content = content
+    elif not sys.stdin.isatty():
+        raw_content = sys.stdin.read()
+    else:
+        typer.echo("Provide CONTENT, --file, or pipe content via stdin.", err=True)
+        raise typer.Exit(1)
+
+    if not raw_content.strip():
+        typer.echo("Content must not be empty.", err=True)
+        raise typer.Exit(1)
+
+    if source_type not in ("email", "newsletter", "note", "text"):
+        typer.echo(f"Invalid --source-type: {source_type}", err=True)
+        raise typer.Exit(1)
+    if content_type not in ("auto", "plain", "markdown", "html"):
+        typer.echo(f"Invalid --content-type: {content_type}", err=True)
+        raise typer.Exit(1)
+
+    settings, engine, sf = _open_db()
+    queue = JobQueue()
+    with sf() as session:
+        col_id = None
+        if collection:
+            col = session.scalar(select(Collection).where(Collection.slug == collection))
+            if col is None:
+                typer.echo(f"Collection not found: {collection}", err=True)
+                raise typer.Exit(1)
+            col_id = col.id
+        source, job, is_dup = queue.enqueue_content(
+            session,
+            content=raw_content,
+            title=title,
+            author=author,
+            source_type=source_type,  # type: ignore[arg-type]
+            content_type=content_type,  # type: ignore[arg-type]
+            source_url=source_url,
+            external_id=external_id,
+            user_hint=hint,
+            suggested_collection_id=col_id,
+            extractor_backend=backend,
+            force_reprocess=force,
+        )
+        session.commit()
+        result = {
+            "job_id": job.id if job else None,
+            "source_post_id": source.id,
+            "canonical_url": source.canonical_url,
+            "platform": source.platform,
+            "title": source.title,
+            "status": job.status if job else "completed",
+            "duplicate": is_dup,
+        }
+
+    if wait and not is_dup:
+        orch = PipelineOrchestrator(settings=settings)
+        w = Worker(session_factory=sf, queue=queue, orchestrator=orch, concurrency=1)
+        asyncio.run(w.run_once())
+        with sf() as session:
+            refreshed = session.get(IngestionJob, result["job_id"])
+            items = list(
+                session.scalars(
+                    select(KnowledgeItem).where(
+                        KnowledgeItem.source_post_id == result["source_post_id"]
+                    )
+                ).all()
+            )
+            result["status"] = refreshed.status if refreshed else "unknown"
+            result["error_message"] = refreshed.error_message if refreshed else None
+            result["items"] = [
+                {
+                    "id": i.id,
+                    "title": i.title,
+                    "topic": i.topic,
+                    "source_url": i.source_url,
+                    "confidence": i.source_url_confidence,
+                }
+                for i in items
+            ]
+
+    engine.dispose()
+    _emit(result, as_json=json_out)
+
+
 @app.command("import")
 def import_file(
     file: Path = typer.Argument(..., exists=True, help="TXT, CSV, or JSON bookmark export"),

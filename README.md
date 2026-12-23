@@ -201,6 +201,7 @@ uv run lifeorg worker --concurrency 2
 uv run lifeorg worker --once                 # drain queue and exit
 
 uv run lifeorg add URL [--collection coding] [--hint "..."] [--backend default|pydantic_ai|cli_agent] [--wait] [--json]
+uv run lifeorg add-content [TEXT | --file body.html] [--title "..."] [--author "..."] [--source-type email|newsletter|note|text] [--collection coding] [--wait] [--json]
 uv run lifeorg import bookmarks.json [--collection coding] [--json]
 uv run lifeorg jobs [--status queued] [--limit 20] [--json]
 uv run lifeorg retry JOB_ID [--refetch] [--backend pydantic_ai|cli_agent] [--json]

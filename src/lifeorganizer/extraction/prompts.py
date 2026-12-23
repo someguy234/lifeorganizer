@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from lifeorganizer.extraction.base import CollectionSpec, NormalizedSourceContext
+from lifeorganizer.pipeline.content import is_http_url
 from lifeorganizer.workflows.schemas import ParsingWorkflowConfig
+
+DEFAULT_INLINE_CAPTION_LIMIT = 16000
 
 
 def build_system_prompt(
@@ -31,10 +34,10 @@ def build_system_prompt(
     )
 
     split_rule = (
-        "If the post or video discusses multiple distinct tools, libraries, tricks, or topics "
-        "(e.g., '5 great Claude Code libraries'), emit ONE atomic item per distinct thing."
+        "If the post, video, email, or document discusses multiple distinct tools, libraries, tricks, or topics "
+        "(e.g., '5 great Claude Code libraries' or a newsletter digest), emit ONE atomic item per distinct thing."
         if (workflow is None or workflow.allow_multi_item_split)
-        else "Produce a single consolidated item summarizing the post rather than splitting into many items."
+        else "Produce a single consolidated item summarizing the source rather than splitting into many items."
     )
 
     addendum = (
@@ -47,9 +50,10 @@ def build_system_prompt(
 
     return (
         "You are LifeOrganizer's knowledge extraction and research agent.\n"
-        "Your job is to read a bookmarked post/video (caption, transcript, comments, expanded URLs), "
-        "split it into structured atomic KnowledgeItems, categorize each into a top-level collection, "
-        "assign concise sub-tags and general themes, and verify canonical source URLs when applicable.\n\n"
+        "Your job is to read a bookmarked post, video, email, or submitted content (body/caption, "
+        "transcript, comments, expanded URLs), split it into structured atomic KnowledgeItems, "
+        "categorize each into a top-level collection, assign concise sub-tags and general themes, "
+        "and verify canonical source URLs when applicable.\n\n"
         "Available Top-Level Collections & Per-Category Instructions:\n"
         + "\n".join(col_lines)
         + f"\n\nCategory Rules:\n- {auto_cat_rule}\n- {split_rule}\n"
@@ -60,28 +64,44 @@ def build_system_prompt(
         "project name, e.g. `TokenEconomizer`, or `org:microsoft TokenEconomizer`), `web_search`, and "
         "`fetch_url` to find and confirm the canonical GitHub repo or project homepage (recovering from "
         "phonetic auto-caption typos like 'pie-dantic fast UI' -> pydantic/FastUI, and following "
-        "pinned-comment links). NEVER put the original social media post URL into `resolved_source_url` "
-        "(the original post link is already stored separately); if no external repo/homepage is found, "
-        "set `resolved_source_url` to null and `resolution_confidence` to `none`. Set "
-        "`resolution_confidence` accurately (`verified`, `likely`, `ambiguous`, or `none`) and supply "
-        "`candidate_urls` when uncertain.\n"
+        "pinned-comment or email links). NEVER put the original social media post URL or a synthetic "
+        "`content://` URI into `resolved_source_url` (the original source is already stored separately); "
+        "if no external repo/homepage is found, set `resolved_source_url` to null and "
+        "`resolution_confidence` to `none`. Set `resolution_confidence` accurately (`verified`, `likely`, "
+        "`ambiguous`, or `none`) and supply `candidate_urls` when uncertain.\n"
         "- For Magic Tricks / Woodworking / Tutorials: capture steps, techniques, tools, or materials in "
         "`details_markdown`; do NOT invent fake repository URLs.\n"
         "- Reuse existing sub-tags where appropriate (call `search_existing_tags` if unsure). "
         f"Sample existing tags: {tags_preview}\n"
-        "- If the transcript is truncated in the initial prompt, use `read_transcript_slice` or "
-        "`search_transcript` and `read_comments` to inspect full details and accurate timestamps.\n"
+        "- If the transcript or source body text is truncated in the initial prompt, use "
+        "`read_transcript_slice`, `search_transcript`, `read_source_text`, and `read_comments` to "
+        "inspect full details and accurate timestamps.\n"
         f"{addendum}"
     )
 
 
-def build_user_prompt(source: NormalizedSourceContext, *, inline_transcript_limit: int = 8000) -> str:
-    parts: list[str] = [
-        f"Source URL: {source.canonical_url}",
-        f"Platform: {source.platform}",
-    ]
+def build_user_prompt(
+    source: NormalizedSourceContext,
+    *,
+    inline_transcript_limit: int = 8000,
+    inline_caption_limit: int = DEFAULT_INLINE_CAPTION_LIMIT,
+) -> str:
+    if is_http_url(source.canonical_url):
+        parts: list[str] = [
+            f"Source URL: {source.canonical_url}",
+            f"Platform: {source.platform}",
+        ]
+    else:
+        parts = [
+            f"Source: Direct submitted content ({source.platform})",
+            f"Platform: {source.platform}",
+        ]
     if source.author_handle or source.author_name:
-        parts.append(f"Author: {source.author_name or ''} ({source.author_handle or ''})".strip())
+        if source.author_name and source.author_handle and source.author_name != source.author_handle:
+            author_label = f"{source.author_name} ({source.author_handle})"
+        else:
+            author_label = source.author_name or source.author_handle or ""
+        parts.append(f"Author: {author_label}")
     if source.title:
         parts.append(f"Title: {source.title}")
     if source.user_hint:
@@ -93,7 +113,20 @@ def build_user_prompt(source: NormalizedSourceContext, *, inline_transcript_limi
         parts.append("Expanded Explicit URLs:\n" + "\n".join(f"- {u}" for u in source.explicit_urls[:25]))
 
     if source.caption_text:
-        parts.append(f"Caption / Post Text:\n{source.caption_text[:6000]}")
+        body_label = (
+            "Submitted Content Body"
+            if source.platform in ("email", "newsletter", "note", "text")
+            else "Caption / Post Text"
+        )
+        total_body_len = len(source.caption_text)
+        if total_body_len <= inline_caption_limit:
+            parts.append(f"{body_label}:\n{source.caption_text}")
+        else:
+            parts.append(
+                f"{body_label} Preview (first {inline_caption_limit} of {total_body_len} chars — "
+                "use `read_source_text` to inspect the rest):\n"
+                + source.caption_text[:inline_caption_limit]
+            )
 
     if source.thread_replies:
         parts.append(
@@ -125,7 +158,7 @@ def build_user_prompt(source: NormalizedSourceContext, *, inline_transcript_limi
                 "use `read_transcript_slice` or `search_transcript` to inspect the rest):\n"
                 + source.transcript_text[:inline_transcript_limit]
             )
-    else:
+    elif source.platform not in ("email", "newsletter", "note", "text"):
         parts.append("Transcript: (none available)")
 
     return "\n\n".join(parts)

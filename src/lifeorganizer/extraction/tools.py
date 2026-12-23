@@ -119,6 +119,25 @@ def search_transcript(ctx: RunContext[AgentToolDeps], query: str) -> str:
     return out
 
 
+def read_source_text(
+    ctx: RunContext[AgentToolDeps], offset_chars: int = 0, max_chars: int = 6000
+) -> str:
+    """Read a character slice of the full source body / email / caption text starting at offset_chars."""
+    t0 = time.perf_counter()
+    body = ctx.deps.source.caption_text or ""
+    start = max(0, offset_chars)
+    length = min(max(max_chars, 500), 12000)
+    chunk = body[start : start + length]
+    out = chunk or "(no more source text at this offset)"
+    ctx.deps.record(
+        "read_source_text",
+        f"offset={start}, max={length}",
+        f"{len(chunk)} chars (total={len(body)})",
+        t0,
+    )
+    return out
+
+
 def read_comments(
     ctx: RunContext[AgentToolDeps], filter: str = "pinned_or_top", limit: int = 20
 ) -> str:

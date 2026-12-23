@@ -1,11 +1,14 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, useMemo, useState } from "react";
-import { Plus, Sparkles, ChevronDown, ChevronUp } from "lucide-react";
+import { Plus, Sparkles, ChevronDown, ChevronUp, Link2, Mail } from "lucide-react";
 import { api, Collection } from "../api/client";
 
 interface Props {
   collections: Collection[];
   onCaptured: () => void;
 }
+
+type CaptureMode = "url" | "content";
+type ContentSourceType = "email" | "newsletter" | "note" | "text";
 
 const PLAIN_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
 const HREF_ATTR_RE = /href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
@@ -88,7 +91,12 @@ export function extractUrlsFromInput(raw: string): string[] {
 }
 
 export function QuickCaptureBar({ collections, onCaptured }: Props) {
+  const [mode, setMode] = useState<CaptureMode>("url");
   const [rawInput, setRawInput] = useState("");
+  const [contentBody, setContentBody] = useState("");
+  const [contentTitle, setContentTitle] = useState("");
+  const [contentAuthor, setContentAuthor] = useState("");
+  const [sourceType, setSourceType] = useState<ContentSourceType>("email");
   const [hint, setHint] = useState("");
   const [collectionId, setCollectionId] = useState("");
   const [backend, setBackend] = useState("default");
@@ -177,9 +185,48 @@ export function QuickCaptureBar({ collections, onCaptured }: Props) {
     }
   }
 
+  async function submitContent() {
+    if (!contentBody.trim()) {
+      setFeedback("Paste or type content (such as an email body, newsletter, or notes) to capture.");
+      return;
+    }
+
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await api.ingestContent({
+        content: contentBody,
+        title: contentTitle.trim() || undefined,
+        author: contentAuthor.trim() || undefined,
+        source_type: sourceType,
+        user_hint: hint.trim() || undefined,
+        suggested_collection_id: collectionId || undefined,
+        extractor_backend: backend,
+      });
+      setFeedback(
+        res.duplicate
+          ? "Already captured — duplicate content detected."
+          : "Content queued for background extraction!"
+      );
+      setContentBody("");
+      setContentTitle("");
+      setContentAuthor("");
+      setHint("");
+      onCaptured();
+    } catch (err) {
+      setFeedback(`Error: ${(err as Error).message}`);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    await submitUrls();
+    if (mode === "content") {
+      await submitContent();
+    } else {
+      await submitUrls();
+    }
   }
 
   return (
@@ -187,53 +234,148 @@ export function QuickCaptureBar({ collections, onCaptured }: Props) {
       onSubmit={handleSubmit}
       className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"
     >
-      <div className="flex flex-wrap items-start gap-2">
-        <div className="relative flex-1 min-w-[240px]">
-          <Sparkles className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <textarea
-            rows={textareaRows}
-            aria-label="Capture URL"
-            placeholder="Paste URL(s), rich copied links, or raw HTML (<a href=...>)..."
-            value={rawInput}
-            onChange={(e) => setRawInput(e.target.value)}
-            onPaste={handlePaste}
-            onKeyDown={handleKeyDown}
-            className="w-full resize-y rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm leading-5 focus:border-slate-400 focus:outline-none"
-          />
-          {detectedUrls.length > 1 && (
-            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
-              <span>{detectedUrls.length} links detected</span>
-              <button
-                type="button"
-                onClick={() => setRawInput("")}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                Clear
-              </button>
-            </div>
-          )}
-        </div>
+      <div className="mb-2 flex items-center gap-1">
         <button
           type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+          onClick={() => {
+            setMode("url");
+            setFeedback(null);
+          }}
+          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+            mode === "url"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
         >
-          Options
-          {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          <Link2 className="h-3.5 w-3.5" />
+          URL
         </button>
         <button
-          type="submit"
-          disabled={submitting}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          type="button"
+          onClick={() => {
+            setMode("content");
+            setFeedback(null);
+          }}
+          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+            mode === "content"
+              ? "bg-slate-900 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
         >
-          <Plus className="h-4 w-4" />
-          {submitting
-            ? "Queuing..."
-            : detectedUrls.length > 1
-            ? `Capture ${detectedUrls.length}`
-            : "Capture"}
+          <Mail className="h-3.5 w-3.5" />
+          Content / Email
         </button>
       </div>
+
+      {mode === "url" ? (
+        <div className="flex flex-wrap items-start gap-2">
+          <div className="relative flex-1 min-w-[240px]">
+            <Sparkles className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <textarea
+              rows={textareaRows}
+              aria-label="Capture URL"
+              placeholder="Paste URL(s), rich copied links, or raw HTML (<a href=...>)..."
+              value={rawInput}
+              onChange={(e) => setRawInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={handleKeyDown}
+              className="w-full resize-y rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm leading-5 focus:border-slate-400 focus:outline-none"
+            />
+            {detectedUrls.length > 1 && (
+              <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                <span>{detectedUrls.length} links detected</span>
+                <button
+                  type="button"
+                  onClick={() => setRawInput("")}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+          >
+            Options
+            {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" />
+            {submitting
+              ? "Queuing..."
+              : detectedUrls.length > 1
+              ? `Capture ${detectedUrls.length}`
+              : "Capture"}
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+            <select
+              aria-label="Source Type"
+              value={sourceType}
+              onChange={(e) => setSourceType(e.target.value as ContentSourceType)}
+              className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+            >
+              <option value="email">Email</option>
+              <option value="newsletter">Newsletter</option>
+              <option value="note">Note</option>
+              <option value="text">Text / Other</option>
+            </select>
+            <input
+              type="text"
+              aria-label="Content Title"
+              placeholder="Subject / Title (optional)"
+              value={contentTitle}
+              onChange={(e) => setContentTitle(e.target.value)}
+              className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-slate-400 focus:outline-none"
+            />
+            <input
+              type="text"
+              aria-label="Content Author"
+              placeholder="Sender / Author (optional)"
+              value={contentAuthor}
+              onChange={(e) => setContentAuthor(e.target.value)}
+              className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-slate-400 focus:outline-none"
+            />
+          </div>
+          <div className="flex flex-wrap items-start gap-2">
+            <textarea
+              rows={4}
+              aria-label="Capture Content"
+              placeholder="Paste email body, newsletter, or notes (plain text, Markdown, or HTML)..."
+              value={contentBody}
+              onChange={(e) => setContentBody(e.target.value)}
+              className="flex-1 min-w-[240px] resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm leading-5 focus:border-slate-400 focus:outline-none"
+            />
+            <div className="flex flex-col gap-2">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                {submitting ? "Queuing..." : "Capture"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Options
+                {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showAdvanced && (
         <div className="mt-3 grid grid-cols-1 gap-2 border-t border-slate-100 pt-3 md:grid-cols-3">
@@ -266,13 +408,15 @@ export function QuickCaptureBar({ collections, onCaptured }: Props) {
             onChange={(e) => setHint(e.target.value)}
             className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
           />
-          <textarea
-            rows={2}
-            placeholder="Optional pasted post text / transcript fallback for login-walled posts..."
-            value={manualText}
-            onChange={(e) => setManualText(e.target.value)}
-            className="md:col-span-3 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
-          />
+          {mode === "url" && (
+            <textarea
+              rows={2}
+              placeholder="Optional pasted post text / transcript fallback for login-walled posts..."
+              value={manualText}
+              onChange={(e) => setManualText(e.target.value)}
+              className="md:col-span-3 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+            />
+          )}
         </div>
       )}
 

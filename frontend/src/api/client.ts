@@ -30,6 +30,7 @@ export interface KnowledgeItem {
   source_url_confidence: "verified" | "likely" | "ambiguous" | "none";
   candidate_urls: CandidateUrl[];
   original_post_url: string;
+  source_title?: string | null;
   platform: string;
   author_handle?: string | null;
   thumbnail_url?: string | null;
@@ -253,6 +254,10 @@ export interface SourceSummary {
   latest_job?: SourceLatestJob | null;
 }
 
+export function isHttpUrl(url?: string | null): boolean {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()));
+}
+
 const API_BASE = "/api/v1";
 
 export class AuthError extends Error {
@@ -386,6 +391,32 @@ export const api = {
     method: "POST",
     body: JSON.stringify(body),
   }),
+  ingestContent: (body: {
+    content: string;
+    title?: string;
+    author?: string;
+    source_type?: "email" | "text" | "note" | "newsletter";
+    content_type?: "auto" | "plain" | "markdown" | "html";
+    source_url?: string;
+    external_id?: string;
+    published_at?: string;
+    user_hint?: string;
+    suggested_collection_id?: string;
+    extractor_backend?: string;
+    force_reprocess?: boolean;
+  }) =>
+    apiFetch<{
+      job_id: string | null;
+      source_post_id: string;
+      canonical_url: string;
+      platform: string;
+      title?: string | null;
+      duplicate: boolean;
+      status: string;
+    }>("/ingest/content", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   ingestBatch: (
     urls: string[],
     suggested_collection_id?: string,

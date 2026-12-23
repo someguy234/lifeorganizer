@@ -378,4 +378,84 @@ describe("LifeOrganizer React Components", () => {
       );
     });
   });
+
+  it("QuickCaptureBar submits email content to /ingest/content", async () => {
+    const contentSpy = vi.spyOn(api, "ingestContent").mockResolvedValue({
+      job_id: "job-email-1",
+      source_post_id: "src-email-1",
+      canonical_url: "content://email/abc123",
+      platform: "email",
+      title: "Weekly Tools Digest",
+      duplicate: false,
+      status: "queued",
+    });
+    const onCaptured = vi.fn();
+
+    render(<QuickCaptureBar collections={MOCK_COLLECTIONS} onCaptured={onCaptured} />);
+
+    fireEvent.click(screen.getByText("Content / Email"));
+    fireEvent.change(screen.getByLabelText("Content Title"), {
+      target: { value: "Weekly Tools Digest" },
+    });
+    fireEvent.change(screen.getByLabelText("Content Author"), {
+      target: { value: "Alice <alice@example.com>" },
+    });
+    fireEvent.change(screen.getByLabelText("Capture Content"), {
+      target: { value: "Check out uv for Python packaging." },
+    });
+    fireEvent.click(screen.getByText("Capture"));
+
+    await waitFor(() => {
+      expect(contentSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: "Check out uv for Python packaging.",
+          title: "Weekly Tools Digest",
+          author: "Alice <alice@example.com>",
+          source_type: "email",
+        })
+      );
+      expect(onCaptured).toHaveBeenCalled();
+    });
+  });
+
+  it("ItemsTableView and SourcesView render non-HTTP email sources without broken links", () => {
+    const emailItem: KnowledgeItem = {
+      ...MOCK_ITEM,
+      id: "item-email-1",
+      original_post_url: "content://email/deadbeef",
+      source_title: "Weekly Tools Digest",
+      platform: "email",
+    };
+
+    render(<ItemsTableView items={[emailItem]} onSelect={vi.fn()} />);
+    expect(screen.getByText("Weekly Tools Digest")).toBeInTheDocument();
+    expect(document.querySelector('a[href^="content://"]')).toBeNull();
+
+    const emailSource: SourceSummary = {
+      id: "src-email-1",
+      canonical_url: "content://email/deadbeef",
+      platform: "email",
+      title: "Newsletter #42",
+      author_handle: "news@example.com",
+      item_count: 1,
+      items: [],
+      latest_job: null,
+    };
+
+    render(
+      <SourcesView
+        sources={[emailSource]}
+        searchQuery=""
+        onSearchChange={vi.fn()}
+        platform=""
+        onPlatformChange={vi.fn()}
+        onOpenItem={vi.fn()}
+        onInspectJob={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    );
+    expect(screen.getByText("Newsletter #42")).toBeInTheDocument();
+    expect(screen.getByText("from news@example.com")).toBeInTheDocument();
+    expect(document.querySelector('a[href^="content://"]')).toBeNull();
+  });
 });

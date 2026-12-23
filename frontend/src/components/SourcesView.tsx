@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Search,
 } from "lucide-react";
-import { api, SourceSummary } from "../api/client";
+import { api, isHttpUrl, SourceSummary } from "../api/client";
 
 interface Props {
   sources: SourceSummary[];
@@ -73,8 +73,8 @@ export function SourcesView({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">By Source URL</h1>
           <p className="mt-0.5 text-xs text-slate-500">
-            Validate parsing per captured post/video, inspect every extracted item, or jump to its
-            ingestion job to retry.
+            Validate parsing per captured post/video/email, inspect every extracted item, or jump to
+            its ingestion job to retry.
           </p>
         </div>
         <button
@@ -109,6 +109,10 @@ export function SourcesView({
           <option value="bluesky">Bluesky</option>
           <option value="instagram">Instagram</option>
           <option value="web">Web / GitHub</option>
+          <option value="email">Email</option>
+          <option value="newsletter">Newsletter</option>
+          <option value="note">Note</option>
+          <option value="text">Text / Content</option>
         </select>
 
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700">
@@ -142,6 +146,7 @@ export function SourcesView({
         <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white shadow-sm">
           {visibleSources.map((src) => {
             const job = src.latest_job;
+            const hasHttpUrl = isHttpUrl(src.canonical_url);
             return (
               <div key={src.id} className="p-4 space-y-2.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -168,22 +173,33 @@ export function SourcesView({
                           {job.status}
                         </span>
                       )}
-                      {src.title && (
+                      {hasHttpUrl && src.title && (
                         <span className="truncate text-xs font-medium text-slate-700">
                           {src.title}
                         </span>
                       )}
                     </div>
 
-                    <a
-                      href={src.canonical_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex max-w-full items-center gap-1 text-sm font-medium text-sky-700 hover:underline"
-                    >
-                      <span className="truncate">{src.canonical_url}</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    </a>
+                    {hasHttpUrl ? (
+                      <a
+                        href={src.canonical_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex max-w-full items-center gap-1 text-sm font-medium text-sky-700 hover:underline"
+                      >
+                        <span className="truncate">{src.canonical_url}</span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      </a>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-800">
+                        <span className="truncate">{src.title || src.canonical_url}</span>
+                        {src.author_handle && (
+                          <span className="text-xs font-normal text-slate-500">
+                            from {src.author_handle}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {job?.error_message && (
                       <p className="text-xs text-rose-700">

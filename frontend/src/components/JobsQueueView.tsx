@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
-import { api, IngestionJob } from "../api/client";
+import { api, IngestionJob, isHttpUrl } from "../api/client";
 
 interface Props {
   jobs: IngestionJob[];
@@ -120,7 +120,9 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
                       </span>
                     )}
                     <span className="truncate text-sm font-medium text-slate-800">
-                      {job.canonical_url}
+                      {isHttpUrl(job.canonical_url)
+                        ? job.canonical_url
+                        : job.source_title || job.canonical_url}
                     </span>
                   </button>
 

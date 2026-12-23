@@ -76,6 +76,7 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
         "source_url_confidence": item.source_url_confidence,
         "candidate_urls": json.loads(item.candidate_urls_json or "[]"),
         "original_post_url": src.canonical_url if src else "",
+        "source_title": src.title if src else None,
         "platform": src.platform if src else "web",
         "author_handle": src.author_handle if src else None,
         "thumbnail_url": item.thumbnail_url or (src.thumbnail_url if src else None),

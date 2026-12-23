@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ExternalLink, Loader2, Microscope, RefreshCw, Trash2, X } from "lucide-react";
-import { api, Collection, ExtractionEvaluation, KnowledgeItem } from "../api/client";
+import { api, Collection, ExtractionEvaluation, isHttpUrl, KnowledgeItem } from "../api/client";
 
 interface Props {
   item: KnowledgeItem | null;
@@ -253,17 +253,26 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
           </div>
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-slate-700">Original Source ({detail.platform})</span>
-              <a
-                href={deepPostUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-sky-700 hover:underline"
-              >
-                Open <ExternalLink className="h-3 w-3" />
-              </a>
+              {isHttpUrl(deepPostUrl) ? (
+                <a
+                  href={deepPostUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-sky-700 hover:underline"
+                >
+                  Open <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : (
+                detail.author_handle && (
+                  <span className="truncate text-slate-500">from {detail.author_handle}</span>
+                )
+              )}
             </div>
+            {!isHttpUrl(deepPostUrl) && detail.source_title && (
+              <p className="font-medium text-slate-800">{detail.source_title}</p>
+            )}
             {detail.provenance_quote && (
               <p className="italic text-slate-600">&ldquo;{detail.provenance_quote}&rdquo;</p>
             )}
@@ -271,6 +280,16 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
               <pre className="mt-2 whitespace-pre-wrap font-sans text-slate-700">
                 {detail.details_markdown}
               </pre>
+            )}
+            {!isHttpUrl(deepPostUrl) && detail.source_caption && (
+              <details className="pt-1">
+                <summary className="cursor-pointer font-medium text-slate-600 hover:text-slate-900">
+                  View submitted content
+                </summary>
+                <pre className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap rounded border border-slate-200 bg-white p-2 font-sans text-[11px] text-slate-700">
+                  {detail.source_caption}
+                </pre>
+              </details>
             )}
           </div>
 

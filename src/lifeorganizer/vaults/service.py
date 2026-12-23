@@ -172,6 +172,15 @@ def render_item_note(
     col = item.collection
     folder = _collection_folder(item)
     source_post = item.source_post
+    source_http_url = (
+        source_post.canonical_url
+        if (
+            source_post
+            and source_post.canonical_url
+            and source_post.canonical_url.startswith(("http://", "https://"))
+        )
+        else ""
+    )
     fields = {
         "id": item.id,
         "title": item.title,
@@ -182,7 +191,8 @@ def render_item_note(
         "tags": tags,
         "themes": themes,
         "source_url": item.source_url or "",
-        "original_post": source_post.canonical_url if source_post else "",
+        "original_post": source_http_url,
+        "source_platform": source_post.platform if source_post else "",
         "review_status": item.review_status,
         "item_date": item.item_date.date().isoformat() if item.item_date else "",
         "aliases": [item.title],
@@ -201,8 +211,13 @@ def render_item_note(
     meta: list[str] = []
     if item.source_url:
         meta.append(f"- **Source:** {item.source_url}")
-    if source_post and source_post.canonical_url:
-        meta.append(f"- **Original post:** {source_post.canonical_url}")
+    if source_http_url:
+        meta.append(f"- **Original post:** {source_http_url}")
+    elif source_post:
+        src_label = source_post.title or source_post.platform
+        if source_post.author_handle:
+            src_label = f"{src_label} ({source_post.author_handle})"
+        meta.append(f"- **Original source ({source_post.platform}):** {src_label}")
     if tags:
         tag_links = ", ".join(_wikilink(f"Tags/{_safe_name(t.slug)}", t.name) for t in item.tags)
         meta.append(f"- **Tags:** {tag_links}")

@@ -120,12 +120,21 @@ class NotionPublisher:
         if _can_set(pmap["date"]) and item.item_date:
             props[pmap["date"]] = {"date": {"start": item.item_date.date().isoformat()}}
 
-        primary_url = item.source_url or (item.source_post.canonical_url if item.source_post else None)
+        post_http_url = (
+            item.source_post.canonical_url
+            if (
+                item.source_post
+                and item.source_post.canonical_url
+                and item.source_post.canonical_url.startswith(("http://", "https://"))
+            )
+            else None
+        )
+        primary_url = item.source_url or post_http_url
         if _can_set(pmap["url"]) and primary_url:
             props[pmap["url"]] = {"url": primary_url}
 
-        if _can_set(pmap["original_post_url"]) and item.source_post:
-            props[pmap["original_post_url"]] = {"url": item.source_post.canonical_url}
+        if _can_set(pmap["original_post_url"]) and post_http_url:
+            props[pmap["original_post_url"]] = {"url": post_http_url}
         if _can_set(pmap["summary"]):
             props[pmap["summary"]] = {
                 "rich_text": _rich_text(f"{item.summary_what}\n\n{item.summary_good_for}")
@@ -165,7 +174,11 @@ class NotionPublisher:
                 _paragraph(f"Source URL ({item.source_url_confidence}): {item.source_url}")
             )
         if item.source_post:
-            post_line = f"Original Post ({item.source_post.platform}): {item.source_post.canonical_url}"
+            if item.source_post.canonical_url.startswith(("http://", "https://")):
+                post_line = f"Original Post ({item.source_post.platform}): {item.source_post.canonical_url}"
+            else:
+                label = item.source_post.title or "Submitted content"
+                post_line = f"Original Source ({item.source_post.platform}): {label}"
             if item.source_post.author_handle:
                 post_line += f" by {item.source_post.author_handle}"
             blocks.append(_paragraph(post_line))

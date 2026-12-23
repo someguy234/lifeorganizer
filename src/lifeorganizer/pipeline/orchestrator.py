@@ -39,6 +39,7 @@ from lifeorganizer.extraction.base import (
 )
 from lifeorganizer.extraction.cli_agent_extractor import CliAgentExtractorBackend
 from lifeorganizer.extraction.pydantic_ai_agent import PydanticAIExtractorAgent
+from lifeorganizer.pipeline.content import extract_urls_from_text, is_http_url
 from lifeorganizer.resolution.http_safe import SsrfBlockedError, SsrfSafeHttpClient
 from lifeorganizer.resolution.search import SearchClient
 from lifeorganizer.resolution.verifier import UrlVerifier
@@ -130,12 +131,60 @@ class PipelineOrchestrator:
         )
         initial_workflow = self.workflow_service.get_effective_workflow(session, suggested_col)
 
-        # Stage 1: Fetch (skip if re-extracting or already checkpointed with manual/saved artifacts)
-        has_manual = any(a.artifact_type == "user_pasted_text" for a in source.artifacts)
+        # Stage 1: Fetch (skip remote scraping if re-extracting, already checkpointed, or direct/manual content)
+        has_manual = any(
+            a.artifact_type in ("user_pasted_text", "submitted_content") for a in source.artifacts
+        )
+        is_direct_content = has_manual or not is_http_url(source.canonical_url)
         if (
             job.job_type == "full_ingest"
             and job.last_stage_completed not in ("fetched", "transcribed", "extracted")
-            and not has_manual
+            and is_direct_content
+        ):
+            raw_urls: list[str] = []
+            for art in source.artifacts:
+                if art.artifact_type == "submitted_content" and art.structured_json:
+                    try:
+                        meta = json.loads(art.structured_json)
+                        for u in meta.get("explicit_urls") or []:
+                            if u not in raw_urls:
+                                raw_urls.append(u)
+                    except Exception:
+                        pass
+                elif art.artifact_type in ("user_pasted_text", "submitted_content"):
+                    for u in extract_urls_from_text(art.content_text):
+                        if u not in raw_urls:
+                            raw_urls.append(u)
+            if not raw_urls and source.caption_text:
+                raw_urls = extract_urls_from_text(source.caption_text)
+
+            expanded_urls: list[str] = []
+            for raw_url in raw_urls[:25]:
+                try:
+                    expanded = await self.http_client.expand_url(raw_url)
+                    if expanded not in expanded_urls:
+                        expanded_urls.append(expanded)
+                except SsrfBlockedError:
+                    continue
+                except Exception:
+                    if raw_url not in expanded_urls:
+                        expanded_urls.append(raw_url)
+
+            if expanded_urls:
+                session.add(
+                    SourceArtifact(
+                        source_post_id=source.id,
+                        artifact_type="raw_metadata",
+                        content_text=source.title or "",
+                        structured_json=json.dumps({"explicit_urls": expanded_urls}),
+                        source_method=f"direct_{source.platform}",
+                    )
+                )
+            job.last_stage_completed = "fetched"
+            session.commit()
+        elif (
+            job.job_type == "full_ingest"
+            and job.last_stage_completed not in ("fetched", "transcribed", "extracted")
         ):
             job.status = "fetching"
             session.commit()
@@ -483,6 +532,8 @@ class PipelineOrchestrator:
         comments: list[FetchedComment] = []
         thread_replies: list[str] = []
         explicit_urls: list[str] = []
+        submitted_urls: list[str] = []
+        submitted_texts: list[str] = []
         pasted_texts: list[str] = []
 
         for art in source.artifacts:
@@ -517,10 +568,23 @@ class PipelineOrchestrator:
                             explicit_urls.append(u)
                 except Exception:
                     pass
+            elif art.artifact_type == "submitted_content":
+                submitted_texts.append(art.content_text)
+                if art.structured_json:
+                    try:
+                        meta = json.loads(art.structured_json)
+                        for u in meta.get("explicit_urls") or []:
+                            if u not in submitted_urls:
+                                submitted_urls.append(u)
+                    except Exception:
+                        pass
             elif art.artifact_type == "user_pasted_text":
                 pasted_texts.append(art.content_text)
 
-        caption = source.caption_text or ""
+        if not explicit_urls and submitted_urls:
+            explicit_urls = submitted_urls
+
+        caption = source.caption_text or (submitted_texts[-1] if submitted_texts else "")
         if pasted_texts:
             caption = "\n\n".join([p for p in [caption, *pasted_texts] if p])
 
