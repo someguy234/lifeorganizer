@@ -11,7 +11,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from lifeorganizer.api.routes import auth, feeds, health, ingest, items, notion, taxonomy, workflows
+from lifeorganizer.api.routes import (
+    auth,
+    feeds,
+    health,
+    ingest,
+    items,
+    notion,
+    search,
+    taxonomy,
+    vaults,
+    workflows,
+)
 from lifeorganizer.backup.scheduler import BackupScheduler
 from lifeorganizer.config import Settings, get_settings
 from lifeorganizer.db.engine import create_db_engine, create_session_factory
@@ -102,6 +113,8 @@ def create_app(
         workflows.router,
         notion.router,
         feeds.router,
+        vaults.router,
+        search.router,
     ):
         app.include_router(router)
 
@@ -117,10 +130,22 @@ def create_app(
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+        spa_media_types = {
+            ".webmanifest": "application/manifest+json",
+            ".js": "text/javascript",
+            ".json": "application/json",
+            ".png": "image/png",
+            ".svg": "image/svg+xml",
+            ".ico": "image/x-icon",
+        }
+
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
             candidate = dist_path / full_path
             if full_path and candidate.is_file() and dist_path in candidate.resolve().parents:
+                media_type = spa_media_types.get(candidate.suffix.lower())
+                if media_type:
+                    return FileResponse(candidate, media_type=media_type)
                 return FileResponse(candidate)
             return FileResponse(index_html)
 

@@ -13,6 +13,7 @@ services:
       LIFEORG_PORT: "8765"
       LIFEORG_DB_PATH: /data/lifeorganizer.db
       LIFEORG_CACHE_DIR: /data/cache
+      LIFEORG_VAULTS_DIR: /data/vaults
       LIFEORG_BACKUP_DIR: /data/backups
       LIFEORG_BACKUP_ENABLED: "true"
       LIFEORG_FRONTEND_DIST: /app/frontend/dist

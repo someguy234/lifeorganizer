@@ -6,7 +6,16 @@ import json
 from typing import Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -23,6 +32,7 @@ from lifeorganizer.db.models import (
     knowledge_item_tags,
 )
 from lifeorganizer.extraction.evaluator import run_evaluation
+from lifeorganizer.vaults.service import maybe_sync_auto_vaults
 from lifeorganizer.workflows.service import slugify
 
 router = APIRouter(prefix="/api/v1", tags=["items"], dependencies=[Depends(require_api_auth)])
@@ -264,6 +274,7 @@ def update_item(
 
     was_needs_review = item.review_status == "needs_review"
     before_fields = _snapshot_eval_fields(item)
+    previous_collection_id = item.collection_id
 
     patch_data = body.model_dump(exclude_unset=True)
 
@@ -337,6 +348,11 @@ def update_item(
     db.flush()
     db.refresh(item)
     upsert_item_fts(db, item)
+    maybe_sync_auto_vaults(
+        db,
+        request.app.state.settings,
+        collection_ids={previous_collection_id, item.collection_id},
+    )
 
     after_fields = _snapshot_eval_fields(item)
     changes = {
@@ -453,11 +469,21 @@ def delete_evaluation(eval_id: str, db: Session = Depends(get_db)) -> Response:
 
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_item(item_id: str, db: Session = Depends(get_db)) -> Response:
+def delete_item(
+    item_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Response:
     item = db.get(KnowledgeItem, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Knowledge item not found")
+    collection_id = item.collection_id
     delete_item_fts(db, item.id)
     db.delete(item)
     db.flush()
+    maybe_sync_auto_vaults(
+        db,
+        request.app.state.settings,
+        collection_ids={collection_id} if collection_id else None,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -1,10 +1,14 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QuickCaptureBar, extractUrlsFromInput } from "../components/QuickCaptureBar";
 import { ItemsTableView } from "../components/ItemsTableView";
 import { ItemDetailDrawer } from "../components/ItemDetailDrawer";
 import { CollectionSidebar } from "../components/CollectionSidebar";
 import { SourcesView } from "../components/SourcesView";
+import { FilterToolbar } from "../components/FilterToolbar";
+import { AskSearchPanel } from "../components/AskSearchPanel";
+import { VaultsSettings } from "../components/VaultsSettings";
 import { api, Collection, KnowledgeItem, SourceSummary } from "../api/client";
 
 const MOCK_COLLECTIONS: Collection[] = [
@@ -259,5 +263,119 @@ describe("LifeOrganizer React Components", () => {
 
     fireEvent.click(screen.getByText("View Job"));
     expect(onInspectJob).toHaveBeenCalledWith("job-99");
+  });
+
+  it("FilterToolbar can switch from keyword search to Ask mode", () => {
+    const onSearchModeChange = vi.fn();
+    render(
+      <FilterToolbar
+        searchQuery=""
+        onSearchChange={vi.fn()}
+        searchMode="keyword"
+        onSearchModeChange={onSearchModeChange}
+        tags={[]}
+        selectedTags={[]}
+        onToggleTag={vi.fn()}
+        platform=""
+        onPlatformChange={vi.fn()}
+        viewMode="table"
+        onViewModeChange={vi.fn()}
+        total={3}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(onSearchModeChange).toHaveBeenCalledWith("ask");
+  });
+
+  it("AskSearchPanel submits a comprehensive question and opens cited notes", async () => {
+    const onAsk = vi.fn();
+    const onOpenItem = vi.fn();
+    render(
+      <AskSearchPanel
+        query="python linter"
+        onQueryChange={vi.fn()}
+        vaults={[]}
+        vaultId=""
+        onVaultIdChange={vi.fn()}
+        loading={false}
+        result={{
+          query: "python linter",
+          mode: "llm",
+          answer: "Ruff is the saved Python linter.",
+          hits: [
+            {
+              id: "item-1",
+              title: "Ruff",
+              collection_slug: "coding",
+              collection_name: "Coding",
+              summary_what: "Fast Python linter",
+              summary_good_for: "Linting",
+              tags: ["python"],
+              score: 1,
+              excerpt: "Fast Python linter",
+            },
+          ],
+        }}
+        error={null}
+        onAsk={onAsk}
+        onOpenItem={onOpenItem}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(onAsk).toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Ruff"));
+    expect(onOpenItem).toHaveBeenCalledWith("item-1");
+  });
+
+  it("VaultsSettings creates a vault from selected topics", async () => {
+    vi.spyOn(api, "listVaults").mockResolvedValue([]);
+    vi.spyOn(api, "listTags").mockResolvedValue([]);
+    const createSpy = vi.spyOn(api, "createVault").mockResolvedValue({
+      id: "vault-1",
+      slug: "coding-research",
+      name: "Coding research",
+      collection_ids: ["col-1"],
+      tag_slugs: [],
+      include_archived: false,
+      auto_sync: true,
+      note_count: 1,
+      path: "/tmp/vaults/coding-research",
+    });
+    vi.spyOn(api, "listVaultNotes").mockResolvedValue({
+      items: [{ path: "Index.md", title: "Index", collection: "" }],
+      vault: {
+        id: "vault-1",
+        slug: "coding-research",
+        name: "Coding research",
+        collection_ids: ["col-1"],
+        tag_slugs: [],
+        include_archived: false,
+        auto_sync: true,
+        note_count: 1,
+        path: "/tmp/vaults/coding-research",
+      },
+    });
+    vi.spyOn(api, "getVaultNote").mockResolvedValue({ path: "Index.md", content: "# Index" });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <VaultsSettings collections={MOCK_COLLECTIONS} />
+      </QueryClientProvider>
+    );
+    fireEvent.change(screen.getByPlaceholderText("Coding research"), {
+      target: { value: "Coding research" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "💻 Coding" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create vault" }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Coding research",
+          collection_ids: ["col-1"],
+        })
+      );
+    });
   });
 });

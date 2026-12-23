@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, KnowledgeItem } from "../api/client";
+import { api, AskSearchResult, KnowledgeItem, ObsidianVault } from "../api/client";
 import { CollectionSidebar, NavSection } from "../components/CollectionSidebar";
 import { EvaluationsView } from "../components/EvaluationsView";
 import { QuickCaptureBar } from "../components/QuickCaptureBar";
@@ -13,6 +13,8 @@ import { SourcesView } from "../components/SourcesView";
 import { WorkflowsAndCategoriesSettings } from "../components/WorkflowsAndCategoriesSettings";
 import { NotionSyncSettings } from "../components/NotionSyncSettings";
 import { FeedSourcesSettings } from "../components/FeedSourcesSettings";
+import { VaultsSettings } from "../components/VaultsSettings";
+import { AskSearchPanel } from "../components/AskSearchPanel";
 
 const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
 const SIDEBAR_COLLAPSED_KEY = "lifeorg.sidebarCollapsed";
@@ -44,6 +46,11 @@ export function WorkspacePage({
   const qc = useQueryClient();
   const [nav, setNav] = useState<NavSection>({ kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchMode, setSearchMode] = useState<"keyword" | "ask">("keyword");
+  const [askVaultId, setAskVaultId] = useState("");
+  const [askLoading, setAskLoading] = useState(false);
+  const [askResult, setAskResult] = useState<AskSearchResult | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
   const [sourceSearchQuery, setSourceSearchQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [platform, setPlatform] = useState("");
@@ -106,6 +113,7 @@ export function WorkspacePage({
       activeReviewStatus,
       selectedTags,
       searchQuery,
+      searchMode,
       platform,
     ],
     queryFn: () =>
@@ -113,7 +121,7 @@ export function WorkspacePage({
         collection: activeCollectionSlug,
         review_status: activeReviewStatus,
         tags: selectedTags,
-        q: searchQuery || undefined,
+        q: searchMode === "keyword" ? searchQuery || undefined : undefined,
         platform: platform || undefined,
       }),
     enabled: nav.kind === "all" || nav.kind === "review" || nav.kind === "collection",
@@ -130,6 +138,13 @@ export function WorkspacePage({
     refetchInterval: nav.kind === "sources" ? 5000 : false,
   });
 
+  const vaultsQuery = useQuery({
+    queryKey: ["vaults"],
+    queryFn: api.listVaults,
+    enabled: searchMode === "ask" || nav.kind === "vaults",
+  });
+  const vaults: ObsidianVault[] = vaultsQuery.data || [];
+
   const jobsQuery = useQuery({
     queryKey: ["jobs"],
     queryFn: () => api.listJobs(),
@@ -143,6 +158,25 @@ export function WorkspacePage({
     qc.invalidateQueries({ queryKey: ["tags"] });
     qc.invalidateQueries({ queryKey: ["sources"] });
     qc.invalidateQueries({ queryKey: ["jobs"] });
+    qc.invalidateQueries({ queryKey: ["vaults"] });
+  }
+
+  async function handleAskSearch() {
+    if (!searchQuery.trim()) return;
+    setAskLoading(true);
+    setAskError(null);
+    try {
+      const result = await api.askSearch({
+        query: searchQuery.trim(),
+        vault_id: askVaultId || undefined,
+        collection: activeCollectionSlug,
+      });
+      setAskResult(result);
+    } catch (err) {
+      setAskError((err as Error).message);
+    } finally {
+      setAskLoading(false);
+    }
   }
 
   function toggleTag(slug: string) {
@@ -220,6 +254,14 @@ export function WorkspacePage({
               <FilterToolbar
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
+                searchMode={searchMode}
+                onSearchModeChange={(mode) => {
+                  setSearchMode(mode);
+                  if (mode === "keyword") {
+                    setAskResult(null);
+                    setAskError(null);
+                  }
+                }}
                 tags={tagsQuery.data || []}
                 selectedTags={selectedTags}
                 onToggleTag={toggleTag}
@@ -230,7 +272,22 @@ export function WorkspacePage({
                 total={itemsQuery.data?.total ?? 0}
               />
 
-              {viewMode === "table" ? (
+              {searchMode === "ask" && (
+                <AskSearchPanel
+                  query={searchQuery}
+                  onQueryChange={setSearchQuery}
+                  vaults={vaults}
+                  vaultId={askVaultId}
+                  onVaultIdChange={setAskVaultId}
+                  loading={askLoading}
+                  result={askResult}
+                  error={askError}
+                  onAsk={handleAskSearch}
+                  onOpenItem={handleOpenItemById}
+                />
+              )}
+
+              {searchMode === "ask" ? null : viewMode === "table" ? (
                 <ItemsTableView
                   items={itemsQuery.data?.items || []}
                   onSelect={setSelectedItem}
@@ -274,6 +331,8 @@ export function WorkspacePage({
           )}
 
           {nav.kind === "notion" && <NotionSyncSettings collections={collections} />}
+
+          {nav.kind === "vaults" && <VaultsSettings collections={collections} />}
 
           {nav.kind === "feeds" && <FeedSourcesSettings onEnqueued={refreshAll} />}
         </div>

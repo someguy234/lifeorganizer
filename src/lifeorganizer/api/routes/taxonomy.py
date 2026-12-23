@@ -19,6 +19,7 @@ from lifeorganizer.db.models import (
     Tag,
     knowledge_item_tags,
 )
+from lifeorganizer.vaults.service import maybe_sync_auto_vaults
 from lifeorganizer.workflows.service import WorkflowService, slugify
 
 router = APIRouter(prefix="/api/v1", tags=["taxonomy"], dependencies=[Depends(require_api_auth)])
@@ -154,7 +155,10 @@ def update_collection(
 
 @router.post("/collections/{collection_id}/merge")
 def merge_collection(
-    collection_id: str, body: CollectionMergeRequest, db: Session = Depends(get_db)
+    collection_id: str,
+    body: CollectionMergeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
 ) -> dict:
     source = db.scalar(
         select(Collection).where(
@@ -175,6 +179,7 @@ def merge_collection(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    maybe_sync_auto_vaults(db, request.app.state.settings)
     return {"moved_items": moved, "merged_into_id": merged.id}
 
 

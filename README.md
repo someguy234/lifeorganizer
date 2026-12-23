@@ -96,11 +96,12 @@ URL paste / feed / import
 
 ### Web UI surfaces
 
-- **All Knowledge / Collections** — Table & Gallery views, FTS5 search, tag filters
+- **All Knowledge / Collections** — Table & Gallery views, FTS5 keyword search, Ask (LLM) search, tag filters
 - **By Source URL** — per-post item counts, jump to extracted items or the ingestion job
 - **Ingestion Queue** — live status, agent tool traces, token/cost, retry
 - **Workflows & Categories** — edit instructions, agent budgets, YAML import/export
 - **Notion Sync / Feeds** — optional publishing and playlist / Bluesky polling
+- **Obsidian Vaults** — generate downloadable vaults from selected collections/tags; auto-sync as items are added
 
 ---
 
@@ -114,6 +115,7 @@ Copy `.env.example` → `.env`. Values can also be set in the shell. Settings ar
 |---|---|---|
 | `LIFEORG_DB_PATH` | `data/lifeorganizer.db` | SQLite database path |
 | `LIFEORG_CACHE_DIR` | `data/cache` | Temp audio / download cache |
+| `LIFEORG_VAULTS_DIR` | `data/vaults` | Generated Obsidian vault folders |
 | `LIFEORG_HOST` | `127.0.0.1` | Bind host for `lifeorg serve` |
 | `LIFEORG_PORT` | `8765` | Bind port |
 | `LIFEORG_API_TOKEN` | _(empty)_ | Shared password / bearer token. When set, the web UI requires login and API calls need the session cookie or `Authorization: Bearer …` |
@@ -203,6 +205,7 @@ uv run lifeorg import bookmarks.json [--collection coding] [--json]
 uv run lifeorg jobs [--status queued] [--limit 20] [--json]
 uv run lifeorg retry JOB_ID [--refetch] [--backend pydantic_ai|cli_agent] [--json]
 uv run lifeorg search "token economizer" [--collection coding] [--tag python] [--limit 25] [--json]
+uv run lifeorg ask "which python packaging tools did I save?" [--vault coding-notes] [--json]
 ```
 
 ### Catalog export & cleanup
@@ -213,6 +216,12 @@ uv run lifeorg export-markdown
 uv run lifeorg export-markdown -o ~/stack.md -c coding -c tech-utilities
 uv run lifeorg export-markdown --all -o data/exports/all.md
 uv run lifeorg export-markdown --include-without-source --include-archived --stdout
+
+# Obsidian vaults (selected collections/tags, auto-synced, downloadable)
+uv run lifeorg vaults create "Coding notes" -c coding -c tech-utilities
+uv run lifeorg vaults list
+uv run lifeorg vaults rebuild coding-notes
+uv run lifeorg vaults download coding-notes -o ~/Downloads
 
 # Merge KnowledgeItems that share the same library/source URL
 uv run lifeorg dedupe-items --dry-run
@@ -277,6 +286,8 @@ docker compose down
 ```
 
 On Synology, follow [HOSTING.md](HOSTING.md): rsync this repo to the mounted `docker` share, place your DB and cookies in `data/`, then start Compose. Keep the service on LAN or Tailscale. Do not publish port 8765 to the public internet.
+
+To save links from an Android phone, open the Tailscale HTTPS address, install LifeOrganizer as an app, then use the system Share sheet. Details are in [HOSTING.md](HOSTING.md).
 
 CLI and mobile shortcuts can keep using the same token:
 
@@ -369,6 +380,8 @@ src/lifeorganizer/
   db/             # SQLAlchemy models, FTS5, seed, dedupe
   extraction/     # pydantic-ai agent, CLI agent, prompts, tools
   export/         # Markdown catalog export
+  vaults/         # Obsidian vault generation and sync
+  search/         # LLM-assisted comprehensive search
   pipeline/       # Job queue, orchestrator, worker
   resolution/     # SSRF-safe HTTP, search, URL verifier
   sync/           # Notion + feed pollers

@@ -362,6 +362,27 @@ class NotionSyncState(Base):
     )
 
 
+class ObsidianVault(Base):
+    """Named Obsidian vault generated from selected collections and optional tag sections."""
+
+    __tablename__ = "obsidian_vaults"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    collection_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    tag_slugs_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    include_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_sync: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class ExtractionEvaluation(Base):
     """Post-review root-cause diagnosis produced when a user corrects a needs_review item."""
 

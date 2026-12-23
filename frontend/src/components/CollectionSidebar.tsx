@@ -11,6 +11,7 @@ import {
   Rss,
   Settings,
   Share2,
+  Library,
 } from "lucide-react";
 import { Collection } from "../api/client";
 
@@ -23,6 +24,7 @@ export type NavSection =
   | { kind: "evaluations" }
   | { kind: "workflows" }
   | { kind: "notion" }
+  | { kind: "vaults" }
   | { kind: "feeds" };
 
 interface Props {
@@ -244,6 +246,18 @@ export function CollectionSidebar({
           <span className={`flex items-center ${collapsed ? "" : "gap-2"}`}>
             <Share2 className="h-4 w-4 shrink-0" />
             <span className={labelClass}>Notion Sync</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          className={navBtn(isSelected("vaults"))}
+          onClick={() => onSelect({ kind: "vaults" })}
+          aria-label="Obsidian Vaults"
+          title={collapsed ? "Obsidian Vaults" : undefined}
+        >
+          <span className={`flex items-center ${collapsed ? "" : "gap-2"}`}>
+            <Library className="h-4 w-4 shrink-0" />
+            <span className={labelClass}>Obsidian Vaults</span>
           </span>
         </button>
         <button

@@ -47,6 +47,7 @@ from lifeorganizer.transcription.base import (
     TranscriptionError,
     build_transcription_backend,
 )
+from lifeorganizer.vaults.service import maybe_sync_auto_vaults
 from lifeorganizer.workflows.schemas import ParsingWorkflowConfig
 from lifeorganizer.workflows.service import WorkflowService, slugify
 
@@ -466,6 +467,9 @@ class PipelineOrchestrator:
         # Non-blocking Notion auto-sync after committing local DB writes
         for item, col, item_wf in created_items:
             await self._maybe_auto_sync_notion(session, item, col, item_wf)
+        session.commit()
+
+        maybe_sync_auto_vaults(session, self.settings)
         session.commit()
 
     def _build_source_context(

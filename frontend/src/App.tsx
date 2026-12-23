@@ -2,7 +2,9 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api/client";
 import { LoginPage } from "./pages/LoginPage";
+import { SharePage } from "./pages/SharePage";
 import { WorkspacePage } from "./pages/WorkspacePage";
+import { isSharePath } from "./shareTarget";
 
 export function App() {
   const qc = useQueryClient();
@@ -38,6 +40,10 @@ export function App() {
         }}
       />
     );
+  }
+
+  if (isSharePath(window.location.pathname)) {
+    return <SharePage />;
   }
 
   return (

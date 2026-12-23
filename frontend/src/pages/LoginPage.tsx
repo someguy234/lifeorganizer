@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { BookOpen } from "lucide-react";
 import { api } from "../api/client";
+import { isSharePath } from "../shareTarget";
 
 interface Props {
   onLoggedIn: () => void;
@@ -35,6 +36,9 @@ export function LoginPage({ onLoggedIn }: Props) {
           <BookOpen className="h-5 w-5 text-slate-900" />
           <h1 className="text-lg font-semibold tracking-tight text-slate-900">LifeOrganizer</h1>
         </div>
+        {isSharePath(window.location.pathname) && (
+          <p className="mb-3 text-sm text-slate-600">Sign in to save the shared link.</p>
+        )}
         <label htmlFor="password" className="mb-1.5 block text-sm font-medium text-slate-700">
           Password
         </label>

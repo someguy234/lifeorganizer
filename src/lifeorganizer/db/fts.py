@@ -95,8 +95,15 @@ def delete_item_fts(session: Session, item_id: str) -> None:
     )
 
 
-def search_fts_ids(session: Session, query: str, *, limit: int = 500) -> list[str]:
-    fts_q = sanitize_fts_query(query)
+def sanitize_fts_query_any(raw: str) -> str:
+    """Turn a natural-language query into an FTS5 OR MATCH expression."""
+    tokens = re.findall(r"[A-Za-z0-9_#-]+", raw.strip())
+    if not tokens:
+        return ""
+    return " OR ".join(f'"{tok}"*' for tok in tokens)
+
+
+def _search_fts_ids(session: Session, fts_q: str, *, limit: int) -> list[str]:
     if not fts_q:
         return []
     rows = session.execute(
@@ -112,3 +119,11 @@ def search_fts_ids(session: Session, query: str, *, limit: int = 500) -> list[st
         {"q": fts_q, "limit": limit},
     ).fetchall()
     return [row[0] for row in rows]
+
+
+def search_fts_ids(session: Session, query: str, *, limit: int = 500) -> list[str]:
+    return _search_fts_ids(session, sanitize_fts_query(query), limit=limit)
+
+
+def search_fts_ids_any(session: Session, query: str, *, limit: int = 500) -> list[str]:
+    return _search_fts_ids(session, sanitize_fts_query_any(query), limit=limit)

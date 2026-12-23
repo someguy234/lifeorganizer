@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     # Storage & server
     db_path: Path = Field(default=Path("data/lifeorganizer.db"), validation_alias="LIFEORG_DB_PATH")
     cache_dir: Path = Field(default=Path("data/cache"), validation_alias="LIFEORG_CACHE_DIR")
+    vaults_dir: Path = Field(default=Path("data/vaults"), validation_alias="LIFEORG_VAULTS_DIR")
     host: str = Field(default="127.0.0.1", validation_alias="LIFEORG_HOST")
     port: int = Field(default=8765, validation_alias="LIFEORG_PORT")
     api_token: str | None = Field(default=None, validation_alias="LIFEORG_API_TOKEN")

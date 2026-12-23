@@ -210,7 +210,7 @@ cd /volume1/docker/lifeorganizer
 sudo docker compose up -d --build
 ```
 
-The first build downloads Node and Python base images and compiles the UI. It can take several minutes. Watch logs:
+The first build downloads Node and Python base images, installs OS packages, and compiles the UI. It can take several minutes. Later rebuilds reuse Docker layers when only app source changed: `apt-get`, `npm ci`, and Python dependency install should show `CACHED`. Watch logs:
 
 ```bash
 sudo docker compose logs -f
@@ -276,9 +276,9 @@ Use the Tailscale name or `100.x` address. The NAS LAN address (`<nas-lan-ip>`) 
 
 HTTP is enough here: Tailscale already encrypts traffic between the phone and the NAS. The app sets a `Secure` login cookie only when the request is HTTPS.
 
-### Optional: HTTPS with Tailscale Serve
+### HTTPS with Tailscale Serve
 
-If you want a home-screen shortcut without typing `:8765`, you can proxy the app with Tailscale Serve. On the NAS over SSH:
+Android share-sheet support needs HTTPS. A home-screen shortcut without typing `:8765` also uses this. Proxy the app with Tailscale Serve. On the NAS over SSH:
 
 ```bash
 sudo /var/packages/Tailscale/target/bin/tailscale serve --bg 8765
@@ -286,6 +286,17 @@ sudo /var/packages/Tailscale/target/bin/tailscale serve status
 ```
 
 Then open `https://<nas-magicdns-name>` from the phone. HTTPS certificates must be enabled for the tailnet if Serve asks for them. This still stays inside Tailscale; it does not publish the app to the public internet.
+
+### Save links from the Android share sheet
+
+Chrome on Android can send a shared link straight into LifeOrganizer, but only after the site is installed as an app over HTTPS. Plain `http://…:8765` is not enough.
+
+1. Enable Tailscale Serve as above and open `https://<nas-magicdns-name>` in Chrome on the phone.
+2. Sign in with `LIFEORG_API_TOKEN`.
+3. Chrome menu → **Install app** or **Add to Home screen**. Open the installed LifeOrganizer icon once so Chrome registers it.
+4. In another app, tap **Share** and choose **LifeOrganizer**. The shared URL is queued the same way as pasting it into the site.
+
+If LifeOrganizer does not appear in the share sheet, confirm you opened the HTTPS address, installed the app, and launched it at least once. The phone still needs Tailscale connected.
 
 To undo Serve later:
 
@@ -326,7 +337,7 @@ Keep using the NAS as the only live copy. Running the old local server against a
 
 ## Day-to-day operations
 
-Update the app after local code changes: rsync again from WSL, then rebuild on the NAS.
+Update the app after local code changes: rsync again from WSL, then rebuild on the NAS. Do not pass `--no-cache` or `--pull` unless you intentionally want a full rebuild. A source-only change should reuse the `apt-get`, `npm ci`, and `uv sync --no-install-project` layers.
 
 ```bash
 rsync -av --delete \

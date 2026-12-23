@@ -135,6 +135,52 @@ export interface NotionBinding {
   schema_warnings: string[];
 }
 
+export interface ObsidianVault {
+  id: string;
+  slug: string;
+  name: string;
+  collection_ids: string[];
+  tag_slugs: string[];
+  include_archived: boolean;
+  auto_sync: boolean;
+  last_synced_at?: string | null;
+  last_error?: string | null;
+  note_count: number;
+  path: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface VaultNoteSummary {
+  item_id?: string | null;
+  path: string;
+  title: string;
+  collection: string;
+}
+
+export interface AskSearchHit {
+  id: string;
+  title: string;
+  collection_slug: string;
+  collection_name: string;
+  summary_what: string;
+  summary_good_for: string;
+  source_url?: string | null;
+  tags: string[];
+  score: number;
+  excerpt: string;
+}
+
+export interface AskSearchResult {
+  query: string;
+  mode: "llm" | "retrieval";
+  answer: string;
+  llm_error?: string | null;
+  vault_id?: string | null;
+  vault_name?: string | null;
+  hits: AskSearchHit[];
+}
+
 export interface FeedSource {
   id: string;
   name: string;
@@ -436,6 +482,55 @@ export const api = {
     apiFetch<ExtractionEvaluation>(`/items/${itemId}/evaluate`, { method: "POST" }),
   deleteEvaluation: (evalId: string) =>
     apiFetch<void>(`/evaluations/${evalId}`, { method: "DELETE" }),
+
+  listVaults: () => apiFetch<ObsidianVault[]>("/vaults"),
+  createVault: (body: {
+    name: string;
+    collection_ids: string[];
+    tag_slugs?: string[];
+    include_archived?: boolean;
+    auto_sync?: boolean;
+  }) => apiFetch<ObsidianVault>("/vaults", { method: "POST", body: JSON.stringify(body) }),
+  updateVault: (
+    id: string,
+    body: Partial<{
+      name: string;
+      collection_ids: string[];
+      tag_slugs: string[];
+      include_archived: boolean;
+      auto_sync: boolean;
+    }>
+  ) => apiFetch<ObsidianVault>(`/vaults/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteVault: (id: string) => apiFetch<void>(`/vaults/${id}`, { method: "DELETE" }),
+  rebuildVault: (id: string) =>
+    apiFetch<ObsidianVault>(`/vaults/${id}/rebuild`, { method: "POST" }),
+  listVaultNotes: (id: string) =>
+    apiFetch<{ items: VaultNoteSummary[]; vault: ObsidianVault }>(`/vaults/${id}/notes`),
+  getVaultNote: (id: string, path: string) =>
+    apiFetch<{ path: string; content: string }>(
+      `/vaults/${id}/notes/content?path=${encodeURIComponent(path)}`
+    ),
+  downloadVault: async (id: string, filename: string) => {
+    const res = await fetch(`${API_BASE}/vaults/${id}/download`, { credentials: "include" });
+    if (res.status === 401) {
+      window.dispatchEvent(new Event("lifeorg:unauthorized"));
+      throw new AuthError();
+    }
+    if (!res.ok) {
+      throw new Error((await res.text()) || `HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  askSearch: (body: { query: string; vault_id?: string; collection?: string; limit?: number }) =>
+    apiFetch<AskSearchResult>("/search/ask", { method: "POST", body: JSON.stringify(body) }),
 };
 
 export const TAG_COLOR_CLASSES: Record<string, string> = {

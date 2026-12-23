@@ -23,6 +23,7 @@ from lifeorganizer.db.models import (
     KnowledgeItem,
     NotionSyncBinding,
     NotionSyncState,
+    ObsidianVault,
     Tag,
     knowledge_item_tags,
 )
@@ -31,9 +32,16 @@ from lifeorganizer.export.markdown import export_knowledge_markdown, write_knowl
 from lifeorganizer.pipeline.orchestrator import PipelineOrchestrator
 from lifeorganizer.pipeline.queue import JobQueue
 from lifeorganizer.pipeline.worker import Worker
+from lifeorganizer.search.ask import ask_knowledge
 from lifeorganizer.sync.feeds import FeedPoller, parse_bookmark_export
 from lifeorganizer.sync.notion_client import NotionClient
 from lifeorganizer.sync.notion_publisher import NotionPublisher
+from lifeorganizer.vaults.service import (
+    rebuild_vault,
+    serialize_vault,
+    unique_vault_slug,
+    zip_vault_bytes,
+)
 from lifeorganizer.workflows.service import WorkflowService, slugify, workflow_model_to_config
 
 app = typer.Typer(help="LifeOrganizer — Local-first bookmark & video knowledge extractor.")
@@ -42,10 +50,13 @@ feeds_app = typer.Typer(help="Manage automated bookmark/playlist feeds.")
 workflows_app = typer.Typer(help="Manage declarative parsing workflows.")
 collections_app = typer.Typer(help="Manage top-level collections & extraction instructions.")
 
+vaults_app = typer.Typer(help="Configure, rebuild, and download Obsidian vaults.")
+
 app.add_typer(sync_app, name="sync")
 app.add_typer(feeds_app, name="feeds")
 app.add_typer(workflows_app, name="workflows")
 app.add_typer(collections_app, name="collections")
+app.add_typer(vaults_app, name="vaults")
 
 
 def _emit(payload: object, *, as_json: bool) -> None:
@@ -489,6 +500,11 @@ def dedupe_items(
         else:
             result = dedupe_knowledge_items_by_source_url(session)
             session.commit()
+            from lifeorganizer.vaults.service import maybe_sync_auto_vaults
+
+            settings = get_settings()
+            maybe_sync_auto_vaults(session, settings)
+            session.commit()
             _emit(result, as_json=True)
     engine.dispose()
 
@@ -685,6 +701,156 @@ def collections_merge(
             raise typer.Exit(1)
         moved, target = svc.merge_collections(session, source_id=src.id, target_id=dst.id)
         session.commit()
+        from lifeorganizer.vaults.service import maybe_sync_auto_vaults
+
+        maybe_sync_auto_vaults(session, get_settings())
+        session.commit()
         res = {"moved_items": moved, "merged_into": target.slug}
     engine.dispose()
     _emit(res, as_json=json_out)
+
+
+def _resolve_collection_ids(session, tokens: list[str]) -> list[str]:
+    ids: list[str] = []
+    for token in tokens:
+        col = session.scalar(
+            select(Collection).where((Collection.slug == token) | (Collection.id == token))
+        )
+        if col is None:
+            typer.echo(f"Unknown collection: {token}", err=True)
+            raise typer.Exit(1)
+        ids.append(col.id)
+    return ids
+
+
+@vaults_app.command("list")
+def vaults_list(json_out: bool = typer.Option(False, "--json")) -> None:
+    """List configured Obsidian vaults."""
+    settings, engine, sf = _open_db()
+    with sf() as session:
+        rows = list(session.scalars(select(ObsidianVault).order_by(ObsidianVault.name)).all())
+        payload = [serialize_vault(v, settings) for v in rows]
+    engine.dispose()
+    _emit(payload, as_json=json_out or True)
+
+
+@vaults_app.command("create")
+def vaults_create(
+    name: str = typer.Argument(..., help="Vault display name"),
+    collection: list[str] = typer.Option([], "--collection", "-c", help="Collection slug or id (repeatable)"),
+    tag: list[str] = typer.Option([], "--tag", help="Optional tag slug filter (repeatable)"),
+    include_archived: bool = typer.Option(False, "--include-archived"),
+    no_auto_sync: bool = typer.Option(False, "--no-auto-sync"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Create a vault from selected collections/tags and generate its notes."""
+    settings, engine, sf = _open_db()
+    with sf() as session:
+        vault = ObsidianVault(
+            slug=unique_vault_slug(session, name),
+            name=name.strip(),
+            collection_ids_json=json.dumps(_resolve_collection_ids(session, collection)),
+            tag_slugs_json=json.dumps([slugify(t) for t in tag if slugify(t)]),
+            include_archived=include_archived,
+            auto_sync=not no_auto_sync,
+        )
+        session.add(vault)
+        session.flush()
+        rebuild_vault(session, vault, settings)
+        session.commit()
+        payload = serialize_vault(vault, settings)
+    engine.dispose()
+    _emit(payload, as_json=json_out or True)
+
+
+@vaults_app.command("rebuild")
+def vaults_rebuild(
+    vault_id: str = typer.Argument(..., help="Vault id or slug"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Regenerate vault notes from the current knowledge library."""
+    settings, engine, sf = _open_db()
+    with sf() as session:
+        vault = session.scalar(
+            select(ObsidianVault).where(
+                (ObsidianVault.id == vault_id) | (ObsidianVault.slug == vault_id)
+            )
+        )
+        if vault is None:
+            typer.echo("Vault not found", err=True)
+            raise typer.Exit(1)
+        result = rebuild_vault(session, vault, settings)
+        session.commit()
+        payload = serialize_vault(vault, settings)
+        payload.update(result)
+    engine.dispose()
+    _emit(payload, as_json=json_out or True)
+
+
+@vaults_app.command("download")
+def vaults_download(
+    vault_id: str = typer.Argument(..., help="Vault id or slug"),
+    output: Path = typer.Option(Path("."), "--output", "-o", help="Directory or .zip path"),
+) -> None:
+    """Write a zip archive of the vault that can be opened in Obsidian."""
+    settings, engine, sf = _open_db()
+    with sf() as session:
+        vault = session.scalar(
+            select(ObsidianVault).where(
+                (ObsidianVault.id == vault_id) | (ObsidianVault.slug == vault_id)
+            )
+        )
+        if vault is None:
+            typer.echo("Vault not found", err=True)
+            raise typer.Exit(1)
+        if vault.last_synced_at is None:
+            rebuild_vault(session, vault, settings)
+            session.commit()
+        payload = zip_vault_bytes(vault, settings)
+        slug = vault.slug
+    engine.dispose()
+    dest = output.expanduser()
+    if dest.suffix.lower() != ".zip":
+        dest.mkdir(parents=True, exist_ok=True)
+        dest = dest / f"{slug}.zip"
+    dest.write_bytes(payload)
+    typer.echo(f"Wrote {dest}")
+
+
+@app.command()
+def ask(
+    query: str = typer.Argument(..., help="Natural-language question"),
+    vault: str | None = typer.Option(None, "--vault", help="Vault id or slug to search"),
+    collection: str | None = typer.Option(None, "--collection"),
+    limit: int = typer.Option(10, "--limit"),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Ask a comprehensive question over the knowledge library or a vault."""
+    settings, engine, sf = _open_db()
+    with sf() as session:
+        vault_obj = None
+        if vault:
+            vault_obj = session.scalar(
+                select(ObsidianVault).where((ObsidianVault.id == vault) | (ObsidianVault.slug == vault))
+            )
+            if vault_obj is None:
+                typer.echo("Vault not found", err=True)
+                raise typer.Exit(1)
+        payload = ask_knowledge(
+            session,
+            settings,
+            query,
+            vault=vault_obj,
+            collection=collection,
+            limit=limit,
+        )
+    engine.dispose()
+    if json_out:
+        _emit(payload, as_json=True)
+    else:
+        typer.echo(payload["answer"])
+        if payload["hits"]:
+            typer.echo("")
+            typer.echo("Sources:")
+            for hit in payload["hits"]:
+                typer.echo(f"- {hit['title']}")

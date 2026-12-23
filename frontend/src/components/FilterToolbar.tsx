@@ -1,9 +1,11 @@
-import { LayoutGrid, Search, Table2 } from "lucide-react";
+import { LayoutGrid, Search, Sparkles, Table2 } from "lucide-react";
 import { Tag, TAG_COLOR_CLASSES } from "../api/client";
 
 interface Props {
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  searchMode: "keyword" | "ask";
+  onSearchModeChange: (mode: "keyword" | "ask") => void;
   tags: Tag[];
   selectedTags: string[];
   onToggleTag: (slug: string) => void;
@@ -17,6 +19,8 @@ interface Props {
 export function FilterToolbar({
   searchQuery,
   onSearchChange,
+  searchMode,
+  onSearchModeChange,
   tags,
   selectedTags,
   onToggleTag,
@@ -53,6 +57,27 @@ export function FilterToolbar({
         </div>
 
         <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5">
+            <button
+              type="button"
+              onClick={() => onSearchModeChange("keyword")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                searchMode === "keyword" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Search className="h-3.5 w-3.5" /> Keyword
+            </button>
+            <button
+              type="button"
+              onClick={() => onSearchModeChange("ask")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                searchMode === "ask" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Ask
+            </button>
+          </div>
+          {searchMode === "keyword" && (
           <div className="relative min-w-[200px] max-w-xs flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
             <input
@@ -63,6 +88,7 @@ export function FilterToolbar({
               className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs focus:border-slate-400 focus:outline-none"
             />
           </div>
+          )}
 
           <select
             value={platform}
