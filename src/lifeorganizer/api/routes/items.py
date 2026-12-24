@@ -21,6 +21,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.api.deps import get_db, require_api_auth
+from lifeorganizer.api.schemas import (
+    ExtractionEvaluationResponse,
+    KnowledgeItemDetailResponse,
+    KnowledgeItemListResponse,
+    KnowledgeItemUpdateResponse,
+)
 from lifeorganizer.db.fts import delete_item_fts, search_fts_ids, upsert_item_fts
 from lifeorganizer.db.models import (
     Collection,
@@ -114,15 +120,19 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
     return data
 
 
-@router.get("/items")
+@router.get(
+    "/items",
+    response_model=KnowledgeItemListResponse,
+    summary="Search and list knowledge items",
+)
 def list_items(
-    collection: str | None = Query(default=None),
-    tags: str | None = Query(default=None),
-    tag_mode: Literal["and", "or"] = Query(default="and"),
-    theme: str | None = Query(default=None),
-    q: str | None = Query(default=None),
-    platform: str | None = Query(default=None),
-    review_status: str | None = Query(default=None),
+    collection: str | None = Query(default=None, description="Filter by collection slug or ID."),
+    tags: str | None = Query(default=None, description="Comma-separated tag names or slugs."),
+    tag_mode: Literal["and", "or"] = Query(default="and", description="Combine multiple tags with AND or OR."),
+    theme: str | None = Query(default=None, description="Filter by substring match on item themes."),
+    q: str | None = Query(default=None, description="Full-text search (FTS5) query across titles, summaries, and details."),
+    platform: str | None = Query(default=None, description="Filter by source platform."),
+    review_status: str | None = Query(default=None, description="Filter by review status (pending_review, needs_review, approved, archived)."),
     sort: Literal["date_desc", "date_asc", "updated_desc", "relevance"] = Query(
         default="date_desc"
     ),
@@ -130,6 +140,7 @@ def list_items(
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    """List knowledge items with optional FTS5 keyword search, faceted filtering, and sorting."""
     stmt = select(KnowledgeItem).options(
         selectinload(KnowledgeItem.tags),
         selectinload(KnowledgeItem.source_post),
@@ -201,8 +212,13 @@ def list_items(
     return {"items": [_serialize_item(it) for it in page], "total": total}
 
 
-@router.get("/items/{item_id}")
+@router.get(
+    "/items/{item_id}",
+    response_model=KnowledgeItemDetailResponse,
+    summary="Get knowledge item details",
+)
 def get_item(item_id: str, db: Session = Depends(get_db)) -> dict:
+    """Return full details for a single knowledge item including provenance quote, source caption, and URL metadata."""
     item = db.scalar(
         select(KnowledgeItem)
         .options(
@@ -252,14 +268,20 @@ def _serialize_evaluation(ev: ExtractionEvaluation) -> dict:
     }
 
 
-@router.patch("/items/{item_id}")
+@router.patch(
+    "/items/{item_id}",
+    response_model=KnowledgeItemUpdateResponse,
+    response_model_exclude_unset=True,
+    summary="Update a knowledge item",
+)
 def update_item(
     item_id: str,
     body: KnowledgeItemPatch,
     background_tasks: BackgroundTasks,
     request: Request,
     db: Session = Depends(get_db),
-) -> dict:
+) -> KnowledgeItemUpdateResponse:
+    """Partially update a knowledge item, refresh FTS5 and auto-synced vaults, and trigger an evaluation when editing a `needs_review` item."""
     item = db.scalar(
         select(KnowledgeItem)
         .options(
@@ -393,16 +415,21 @@ def update_item(
     payload = _serialize_item(item)
     if evaluation_id:
         payload["triggered_evaluation_id"] = evaluation_id
-    return payload
+    return KnowledgeItemUpdateResponse(**payload)
 
 
-@router.get("/evaluations")
+@router.get(
+    "/evaluations",
+    response_model=list[ExtractionEvaluationResponse],
+    summary="List extraction evaluations",
+)
 def list_evaluations(
     knowledge_item_id: str | None = Query(default=None),
     category: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    """List diagnostic extraction evaluations ordered newest first."""
     stmt = (
         select(ExtractionEvaluation)
         .options(selectinload(ExtractionEvaluation.knowledge_item))
@@ -417,13 +444,19 @@ def list_evaluations(
     return [_serialize_evaluation(r) for r in rows]
 
 
-@router.post("/items/{item_id}/evaluate", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/items/{item_id}/evaluate",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=ExtractionEvaluationResponse,
+    summary="Trigger extraction evaluation",
+)
 def trigger_item_evaluation(
     item_id: str,
     background_tasks: BackgroundTasks,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Manually trigger an asynchronous diagnostic evaluation for a knowledge item's extraction run."""
     item = db.scalar(
         select(KnowledgeItem)
         .options(selectinload(KnowledgeItem.tags))
@@ -459,8 +492,13 @@ def trigger_item_evaluation(
     return _serialize_evaluation(ev)
 
 
-@router.delete("/evaluations/{eval_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/evaluations/{eval_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an extraction evaluation",
+)
 def delete_evaluation(eval_id: str, db: Session = Depends(get_db)) -> Response:
+    """Delete an extraction evaluation record."""
     ev = db.get(ExtractionEvaluation, eval_id)
     if ev is None:
         raise HTTPException(status_code=404, detail="Evaluation not found")
@@ -469,12 +507,17 @@ def delete_evaluation(eval_id: str, db: Session = Depends(get_db)) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/items/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a knowledge item",
+)
 def delete_item(
     item_id: str,
     request: Request,
     db: Session = Depends(get_db),
 ) -> Response:
+    """Delete a knowledge item from SQLite, remove it from FTS5, and sync affected auto-synced vaults."""
     item = db.get(KnowledgeItem, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Knowledge item not found")

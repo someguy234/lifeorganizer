@@ -292,38 +292,45 @@ describe("LifeOrganizer React Components", () => {
     const onOpenItem = vi.fn();
     render(
       <AskSearchPanel
-        query="python linter"
+        query="which of those is fastest?"
         onQueryChange={vi.fn()}
         vaults={[]}
         vaultId=""
         onVaultIdChange={vi.fn()}
         loading={false}
-        result={{
-          query: "python linter",
-          mode: "llm",
-          answer: "Ruff is the saved Python linter.",
-          hits: [
-            {
-              id: "item-1",
-              title: "Ruff",
-              collection_slug: "coding",
-              collection_name: "Coding",
-              summary_what: "Fast Python linter",
-              summary_good_for: "Linting",
-              tags: ["python"],
-              score: 1,
-              excerpt: "Fast Python linter",
-            },
-          ],
-        }}
+        messages={[
+          { id: "u1", role: "user", content: "python linter" },
+          {
+            id: "a1",
+            role: "assistant",
+            content: "**Ruff** is the saved Python linter.\n\n- Fast\n- Written in Rust",
+            mode: "llm",
+            hits: [
+              {
+                id: "item-1",
+                title: "Ruff",
+                collection_slug: "coding",
+                collection_name: "Coding",
+                summary_what: "Fast Python linter",
+                summary_good_for: "Linting",
+                tags: ["python"],
+                score: 1,
+                excerpt: "Fast Python linter",
+              },
+            ],
+          },
+        ]}
         error={null}
         onAsk={onAsk}
+        onNewChat={vi.fn()}
         onOpenItem={onOpenItem}
       />
     );
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(screen.getByText("Ruff", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.getByText("Written in Rust")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onAsk).toHaveBeenCalled();
-    fireEvent.click(screen.getByText("Ruff"));
+    fireEvent.click(screen.getByText("Ruff", { selector: ".text-xs.font-semibold" }));
     expect(onOpenItem).toHaveBeenCalledWith("item-1");
   });
 

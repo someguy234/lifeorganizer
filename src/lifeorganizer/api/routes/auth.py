@@ -71,23 +71,33 @@ def _set_session_cookie(response: Response, request: Request, settings: Settings
     )
 
 
-@router.get("/session", response_model=SessionStatus)
+@router.get(
+    "/session",
+    response_model=SessionStatus,
+    summary="Get authentication session status",
+)
 def get_session(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     settings: Settings = Depends(get_app_settings),
 ) -> SessionStatus:
+    """Check whether authentication is required and whether the current request is authenticated."""
     authenticated = request_is_authenticated(request, credentials, settings)
     return SessionStatus(auth_required=settings.auth_required, authenticated=authenticated)
 
 
-@router.post("/login", response_model=SessionStatus)
+@router.post(
+    "/login",
+    response_model=SessionStatus,
+    summary="Log in with API token",
+)
 def login(
     body: LoginRequest,
     request: Request,
     response: Response,
     settings: Settings = Depends(get_app_settings),
 ) -> SessionStatus:
+    """Validate `LIFEORG_API_TOKEN` and issue an HTTP-only `lifeorg_session` cookie."""
     if not settings.auth_required:
         return SessionStatus(auth_required=False, authenticated=True)
 
@@ -110,11 +120,16 @@ def login(
     return SessionStatus(auth_required=True, authenticated=True)
 
 
-@router.post("/logout", response_model=SessionStatus)
+@router.post(
+    "/logout",
+    response_model=SessionStatus,
+    summary="Clear session cookie",
+)
 def logout(
     response: Response,
     settings: Settings = Depends(get_app_settings),
 ) -> SessionStatus:
+    """Delete the browser `lifeorg_session` cookie."""
     response.delete_cookie(SESSION_COOKIE, path="/")
     return SessionStatus(
         auth_required=settings.auth_required,

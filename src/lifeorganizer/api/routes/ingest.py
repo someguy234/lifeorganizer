@@ -13,8 +13,16 @@ from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.adapters.base import FetchError
 from lifeorganizer.api.deps import get_db, require_api_auth
-from lifeorganizer.db.models import Collection, FeedSource, IngestionJob, KnowledgeItem, SourcePost
-from lifeorganizer.pipeline.content import ContentSourceType, ContentType
+from lifeorganizer.api.schemas import (
+    BatchIngestResponse,
+    ImportFileResponse,
+    IngestionJobDetailResponse,
+    IngestionJobResponse,
+    IngestResponse,
+    JobListResponse,
+    SourceListResponse,
+)
+from lifeorganizer.db.models import FeedSource, IngestionJob, KnowledgeItem, SourcePost
 from lifeorganizer.sync.feeds import parse_bookmark_export
 
 router = APIRouter(prefix="/api/v1", tags=["ingest"], dependencies=[Depends(require_api_auth)])
@@ -140,12 +148,18 @@ def _serialize_job(
     return data
 
 
-@router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/ingest",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestResponse,
+    summary="Ingest a single URL",
+)
 def ingest_url(
     body: IngestRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Canonicalize, deduplicate, and enqueue a URL for content fetching and AI extraction."""
     queue = request.app.state.queue
     col_id = _resolve_suggested_collection(db, body.suggested_collection_id)
     has_url = bool(body.url and body.url.strip())
@@ -240,12 +254,18 @@ def ingest_content(
     }
 
 
-@router.post("/ingest/batch", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/ingest/batch",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=BatchIngestResponse,
+    summary="Ingest multiple URLs",
+)
 def ingest_batch(
     body: BatchIngestRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Enqueue up to 500 URLs in one request, returning counts for enqueued, duplicate, and invalid URLs."""
     queue = request.app.state.queue
     enqueued = 0
     duplicates = 0
@@ -286,13 +306,19 @@ def ingest_batch(
     }
 
 
-@router.post("/ingest/import-file", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/ingest/import-file",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=ImportFileResponse,
+    summary="Import URLs from a bookmark file",
+)
 async def ingest_import_file(
     request: Request,
     file: UploadFile = File(...),
     suggested_collection_id: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
+    """Parse an uploaded HTML, JSON, CSV, or plain-text bookmark export and enqueue up to 500 discovered URLs."""
     raw = (await file.read()).decode("utf-8", errors="replace")
     urls = parse_bookmark_export(raw, filename=file.filename or "")
     if not urls:
@@ -314,13 +340,22 @@ async def ingest_import_file(
     return {"discovered": len(urls), "enqueued_count": enqueued, "duplicate_count": duplicates}
 
 
-@router.get("/jobs")
+@router.get(
+    "/jobs",
+    response_model=JobListResponse,
+    summary="List ingestion jobs",
+)
 def list_jobs(
-    status_filter: str | None = Query(default=None, alias="status"),
+    status_filter: str | None = Query(
+        default=None,
+        alias="status",
+        description="Filter jobs by status (e.g. queued, fetching, extracting, completed, failed, needs_review).",
+    ),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    """List recent ingestion jobs ordered newest first."""
     stmt = select(IngestionJob)
     count_stmt = select(func.count()).select_from(IngestionJob)
     if status_filter:
@@ -335,8 +370,13 @@ def list_jobs(
     return {"items": [_serialize_job(j, feed_names=feed_names) for j in jobs], "total": total}
 
 
-@router.get("/jobs/{job_id}")
+@router.get(
+    "/jobs/{job_id}",
+    response_model=IngestionJobDetailResponse,
+    summary="Get ingestion job details",
+)
 def get_job(job_id: str, db: Session = Depends(get_db)) -> dict:
+    """Return full details for an ingestion job including agent trace, warnings, artifacts, and token usage."""
     job = db.get(IngestionJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Ingestion job not found")
@@ -344,13 +384,19 @@ def get_job(job_id: str, db: Session = Depends(get_db)) -> dict:
     return _serialize_job(job, include_detail=True, feed_names=feed_names)
 
 
-@router.post("/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/jobs/{job_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestionJobResponse,
+    summary="Retry an ingestion job",
+)
 def retry_job(
     job_id: str,
     request: Request,
     body: RetryJobRequest | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Re-queue an existing job, optionally forcing a fresh fetch or providing manual fallback text."""
     queue = request.app.state.queue
     payload = body or RetryJobRequest()
     try:
@@ -366,14 +412,19 @@ def retry_job(
     return _serialize_job(job)
 
 
-@router.get("/sources")
+@router.get(
+    "/sources",
+    response_model=SourceListResponse,
+    summary="List ingested source posts",
+)
 def list_sources(
-    q: str | None = Query(default=None),
-    platform: str | None = Query(default=None),
+    q: str | None = Query(default=None, description="Search canonical URL, title, or author handle."),
+    platform: str | None = Query(default=None, description="Filter by source platform (youtube, instagram, bluesky, x, web)."),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    """List ingested source posts with their extracted knowledge items and latest job status."""
     stmt = select(SourcePost).options(
         selectinload(SourcePost.items).selectinload(KnowledgeItem.collection),
         selectinload(SourcePost.jobs),
@@ -450,13 +501,19 @@ def list_sources(
     return {"items": rows, "total": total}
 
 
-@router.post("/sources/{source_id}/re-extract", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/sources/{source_id}/re-extract",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestionJobResponse,
+    summary="Re-extract a source post",
+)
 def re_extract_source(
     source_id: str,
     request: Request,
     body: ReExtractRequest | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Enqueue a re-extraction job using previously fetched source artifacts."""
     queue = request.app.state.queue
     payload = body or ReExtractRequest()
     source = db.get(SourcePost, source_id)

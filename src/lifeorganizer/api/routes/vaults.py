@@ -10,6 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from lifeorganizer.api.deps import get_app_settings, get_db, require_api_auth
+from lifeorganizer.api.schemas import (
+    VaultNoteContentResponse,
+    VaultNotesResponse,
+    VaultResponse,
+)
 from lifeorganizer.config import Settings
 from lifeorganizer.db.models import Collection, ObsidianVault, utcnow
 from lifeorganizer.vaults.service import (
@@ -80,21 +85,32 @@ def _normalize_tags(tag_slugs: list[str]) -> list[str]:
     return out
 
 
-@router.get("/vaults")
+@router.get(
+    "/vaults",
+    response_model=list[VaultResponse],
+    summary="List Obsidian vaults",
+)
 def list_vaults(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> list[dict]:
+    """List all configured Obsidian vaults."""
     vaults = list(db.scalars(select(ObsidianVault).order_by(ObsidianVault.name)).all())
     return [serialize_vault(v, settings) for v in vaults]
 
 
-@router.post("/vaults", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/vaults",
+    status_code=status.HTTP_201_CREATED,
+    response_model=VaultResponse,
+    summary="Create an Obsidian vault",
+)
 def create_vault(
     body: VaultCreate,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Create an Obsidian vault definition and build its markdown files immediately."""
     vault = ObsidianVault(
         slug=unique_vault_slug(db, body.name),
         name=body.name.strip(),
@@ -114,22 +130,32 @@ def create_vault(
     return serialize_vault(vault, settings)
 
 
-@router.get("/vaults/{vault_id}")
+@router.get(
+    "/vaults/{vault_id}",
+    response_model=VaultResponse,
+    summary="Get an Obsidian vault",
+)
 def get_vault(
     vault_id: str,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Retrieve a single Obsidian vault by ID or slug."""
     return serialize_vault(_get_vault(db, vault_id), settings)
 
 
-@router.patch("/vaults/{vault_id}")
+@router.patch(
+    "/vaults/{vault_id}",
+    response_model=VaultResponse,
+    summary="Update an Obsidian vault",
+)
 def update_vault(
     vault_id: str,
     body: VaultPatch,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Update vault filters or settings and rebuild its markdown files."""
     vault = _get_vault(db, vault_id)
     data = body.model_dump(exclude_unset=True)
     if "name" in data and data["name"]:
@@ -148,12 +174,17 @@ def update_vault(
     return serialize_vault(vault, settings)
 
 
-@router.delete("/vaults/{vault_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/vaults/{vault_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete an Obsidian vault",
+)
 def delete_vault(
     vault_id: str,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> Response:
+    """Delete an Obsidian vault record and its generated files on disk."""
     vault = _get_vault(db, vault_id)
     delete_vault_files(vault, settings)
     db.delete(vault)
@@ -161,12 +192,17 @@ def delete_vault(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/vaults/{vault_id}/rebuild")
+@router.post(
+    "/vaults/{vault_id}/rebuild",
+    response_model=VaultResponse,
+    summary="Rebuild an Obsidian vault",
+)
 def rebuild_vault_endpoint(
     vault_id: str,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Regenerate all markdown notes and indexes for an Obsidian vault."""
     vault = _get_vault(db, vault_id)
     result = rebuild_vault(db, vault, settings)
     payload = serialize_vault(vault, settings)
@@ -174,23 +210,33 @@ def rebuild_vault_endpoint(
     return payload
 
 
-@router.get("/vaults/{vault_id}/notes")
+@router.get(
+    "/vaults/{vault_id}/notes",
+    response_model=VaultNotesResponse,
+    summary="List notes in a vault",
+)
 def list_notes(
     vault_id: str,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """List generated markdown notes inside an Obsidian vault."""
     vault = _get_vault(db, vault_id)
     return {"items": list_vault_notes(vault, settings), "vault": serialize_vault(vault, settings)}
 
 
-@router.get("/vaults/{vault_id}/notes/content")
+@router.get(
+    "/vaults/{vault_id}/notes/content",
+    response_model=VaultNoteContentResponse,
+    summary="Read a vault note",
+)
 def get_note_content(
     vault_id: str,
-    path: str = Query(..., min_length=1),
+    path: str = Query(..., min_length=1, description="Relative path of the markdown note inside the vault."),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Return the raw markdown content of a specific note in an Obsidian vault."""
     vault = _get_vault(db, vault_id)
     try:
         content = read_vault_note(vault, settings, path)
@@ -199,12 +245,22 @@ def get_note_content(
     return {"path": path, "content": content}
 
 
-@router.get("/vaults/{vault_id}/download")
+@router.get(
+    "/vaults/{vault_id}/download",
+    summary="Download vault as ZIP",
+    responses={
+        200: {
+            "description": "ZIP archive containing the generated Obsidian vault.",
+            "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
 def download_vault(
     vault_id: str,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> Response:
+    """Download the generated Obsidian vault directory as a ZIP archive."""
     vault = _get_vault(db, vault_id)
     if vault.last_synced_at is None:
         rebuild_vault(db, vault, settings)
