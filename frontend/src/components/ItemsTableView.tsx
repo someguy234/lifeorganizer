@@ -1,5 +1,5 @@
 import { ExternalLink, FileText, GitBranch } from "lucide-react";
-import { KnowledgeItem, TAG_COLOR_CLASSES } from "../api/client";
+import { isHttpUrl, KnowledgeItem, TAG_COLOR_CLASSES } from "../api/client";
 
 interface Props {
   items: KnowledgeItem[];
@@ -109,16 +109,25 @@ export function ItemsTableView({ items, onSelect }: Props) {
                       <span className="truncate">{shortUrl(item.source_url)}</span>
                     </a>
                   )}
-                  <a
-                    href={item.original_post_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1 text-slate-500 hover:text-slate-800 hover:underline"
-                  >
-                    <ExternalLink className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{shortUrl(item.original_post_url)}</span>
-                  </a>
+                  {isHttpUrl(item.original_post_url) ? (
+                    <a
+                      href={item.original_post_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center gap-1 text-slate-500 hover:text-slate-800 hover:underline"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{shortUrl(item.original_post_url)}</span>
+                    </a>
+                  ) : (
+                    <span className="flex items-center gap-1 text-slate-500">
+                      <FileText className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {item.source_title || item.platform}
+                      </span>
+                    </span>
+                  )}
                 </div>
               </td>
             </tr>

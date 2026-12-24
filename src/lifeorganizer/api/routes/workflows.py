@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from lifeorganizer.api.deps import get_db, require_api_auth
+from lifeorganizer.api.schemas import WorkflowImportResponse, WorkflowResponse
 from lifeorganizer.db.models import Collection, ParsingWorkflow
 from lifeorganizer.workflows.schemas import ParsingWorkflowConfig
 from lifeorganizer.workflows.service import WorkflowService, slugify, workflow_model_to_config
@@ -27,14 +28,25 @@ def _serialize_workflow(wf: ParsingWorkflow) -> dict:
     }
 
 
-@router.get("/workflows")
+@router.get(
+    "/workflows",
+    response_model=list[WorkflowResponse],
+    summary="List parsing workflows",
+)
 def list_workflows(db: Session = Depends(get_db)) -> list[dict]:
+    """List all configured extraction/parsing workflows ordered by slug."""
     wfs = list(db.scalars(select(ParsingWorkflow).order_by(ParsingWorkflow.slug)).all())
     return [_serialize_workflow(w) for w in wfs]
 
 
-@router.post("/workflows", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/workflows",
+    status_code=status.HTTP_201_CREATED,
+    response_model=WorkflowResponse,
+    summary="Create a parsing workflow",
+)
 def create_workflow(body: ParsingWorkflowConfig, db: Session = Depends(get_db)) -> dict:
+    """Create a new parsing workflow configuration."""
     slug = slugify(body.slug or body.name)
     if db.scalar(select(ParsingWorkflow).where(ParsingWorkflow.slug == slug)) is not None:
         raise HTTPException(status_code=400, detail=f"Workflow slug {slug!r} already exists")
@@ -67,17 +79,32 @@ def create_workflow(body: ParsingWorkflowConfig, db: Session = Depends(get_db)) 
     return _serialize_workflow(wf)
 
 
-@router.get("/workflows/export")
+@router.get(
+    "/workflows/export",
+    summary="Export workflows as YAML",
+    responses={
+        200: {
+            "description": "Declarative YAML bundle of all workflows and collections.",
+            "content": {"application/yaml": {"schema": {"type": "string"}}},
+        }
+    },
+)
 def export_workflows_yaml(db: Session = Depends(get_db)) -> Response:
+    """Export all workflows and collection bindings as a declarative YAML document."""
     yaml_text = _service.export_yaml(db)
     return Response(content=yaml_text, media_type="application/yaml")
 
 
-@router.post("/workflows/import")
+@router.post(
+    "/workflows/import",
+    response_model=WorkflowImportResponse,
+    summary="Import workflows from YAML",
+)
 def import_workflows_yaml(
     raw_yaml: str = Body(..., media_type="application/yaml"),
     db: Session = Depends(get_db),
 ) -> dict:
+    """Upsert workflows and collection links from a declarative YAML bundle."""
     try:
         wf_count, col_count = _service.import_yaml(db, raw_yaml)
     except Exception as exc:
@@ -85,10 +112,15 @@ def import_workflows_yaml(
     return {"workflows_upserted": wf_count, "collections_updated": col_count}
 
 
-@router.patch("/workflows/{workflow_id}")
+@router.patch(
+    "/workflows/{workflow_id}",
+    response_model=WorkflowResponse,
+    summary="Update a parsing workflow",
+)
 def update_workflow(
     workflow_id: str, body: dict, db: Session = Depends(get_db)
 ) -> dict:
+    """Partially update an existing workflow by ID or slug."""
     wf = db.scalar(
         select(ParsingWorkflow).where(
             (ParsingWorkflow.id == workflow_id) | (ParsingWorkflow.slug == workflow_id)
@@ -132,8 +164,13 @@ def update_workflow(
     return _serialize_workflow(wf)
 
 
-@router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/workflows/{workflow_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a parsing workflow",
+)
 def delete_workflow(workflow_id: str, db: Session = Depends(get_db)) -> Response:
+    """Delete a non-default parsing workflow and clear references from collections."""
     wf = db.scalar(
         select(ParsingWorkflow).where(
             (ParsingWorkflow.id == workflow_id) | (ParsingWorkflow.slug == workflow_id)

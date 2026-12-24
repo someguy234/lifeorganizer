@@ -96,7 +96,7 @@ URL paste / feed / import
 
 ### Web UI surfaces
 
-- **All Knowledge / Collections** — Table & Gallery views, FTS5 keyword search, Ask (LLM) search, tag filters
+- **All Knowledge / Collections** — Table & Gallery views, FTS5 keyword search, Ask chat over notes with follow-up questions, tag filters
 - **By Source URL** — per-post item counts, jump to extracted items or the ingestion job
 - **Ingestion Queue** — live status, agent tool traces, token/cost, retry
 - **Workflows & Categories** — edit instructions, agent budgets, YAML import/export
@@ -201,6 +201,7 @@ uv run lifeorg worker --concurrency 2
 uv run lifeorg worker --once                 # drain queue and exit
 
 uv run lifeorg add URL [--collection coding] [--hint "..."] [--backend default|pydantic_ai|cli_agent] [--wait] [--json]
+uv run lifeorg add-content [TEXT | --file body.html] [--title "..."] [--author "..."] [--source-type email|newsletter|note|text] [--collection coding] [--wait] [--json]
 uv run lifeorg import bookmarks.json [--collection coding] [--json]
 uv run lifeorg jobs [--status queued] [--limit 20] [--json]
 uv run lifeorg retry JOB_ID [--refetch] [--backend pydantic_ai|cli_agent] [--json]
@@ -241,6 +242,21 @@ uv run lifeorg collections merge SOURCE_SLUG --into coding
 uv run lifeorg sync notion [--collection coding] [--dry-run] [--json]
 uv run lifeorg feeds poll [--json]
 ```
+
+---
+
+## HTTP API & Swagger / OpenAPI
+
+When `lifeorg serve` is running (default `http://127.0.0.1:8765`), interactive API docs and machine-readable OpenAPI specifications are exposed for browsing or importing into external utilities (Postman, Insomnia, Bruno, OpenAPI Generator, n8n, custom scripts):
+
+| Endpoint | Format | Purpose |
+|---|---|---|
+| `/swagger` (or `/docs`, `/api/v1/swagger`, `/api/v1/docs`) | HTML | Interactive Swagger UI with **Authorize** support for Bearer tokens |
+| `/redoc` | HTML | Alternative ReDoc API reference |
+| `/openapi.json` (or `/api/v1/openapi.json`) | JSON | OpenAPI 3.1 schema for external utilities & SDK generators |
+| `/openapi.yaml` (or `/api/v1/openapi.yaml`) | YAML | YAML OpenAPI 3.1 schema |
+
+When `LIFEORG_API_TOKEN` is set, click **Authorize** in Swagger UI and paste your token (or send `Authorization: Bearer $LIFEORG_API_TOKEN` from external clients).
 
 ---
 

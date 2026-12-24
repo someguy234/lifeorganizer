@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, AskSearchResult, KnowledgeItem, ObsidianVault } from "../api/client";
+import { api, AskChatTurn, KnowledgeItem, ObsidianVault } from "../api/client";
 import { CollectionSidebar, NavSection } from "../components/CollectionSidebar";
 import { EvaluationsView } from "../components/EvaluationsView";
 import { QuickCaptureBar } from "../components/QuickCaptureBar";
@@ -14,7 +14,7 @@ import { WorkflowsAndCategoriesSettings } from "../components/WorkflowsAndCatego
 import { NotionSyncSettings } from "../components/NotionSyncSettings";
 import { FeedSourcesSettings } from "../components/FeedSourcesSettings";
 import { VaultsSettings } from "../components/VaultsSettings";
-import { AskSearchPanel } from "../components/AskSearchPanel";
+import { AskChatMessage, AskSearchPanel } from "../components/AskSearchPanel";
 
 const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
 const SIDEBAR_COLLAPSED_KEY = "lifeorg.sidebarCollapsed";
@@ -48,8 +48,9 @@ export function WorkspacePage({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMode, setSearchMode] = useState<"keyword" | "ask">("keyword");
   const [askVaultId, setAskVaultId] = useState("");
+  const [askDraft, setAskDraft] = useState("");
   const [askLoading, setAskLoading] = useState(false);
-  const [askResult, setAskResult] = useState<AskSearchResult | null>(null);
+  const [askMessages, setAskMessages] = useState<AskChatMessage[]>([]);
   const [askError, setAskError] = useState<string | null>(null);
   const [sourceSearchQuery, setSourceSearchQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -162,21 +163,51 @@ export function WorkspacePage({
   }
 
   async function handleAskSearch() {
-    if (!searchQuery.trim()) return;
+    const query = askDraft.trim();
+    if (!query || askLoading) return;
+    const history: AskChatTurn[] = askMessages.map((message) => ({
+      role: message.role,
+      content: message.content,
+    }));
+    const userMessage: AskChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: query,
+    };
+    setAskMessages((prev) => [...prev, userMessage]);
+    setAskDraft("");
     setAskLoading(true);
     setAskError(null);
     try {
       const result = await api.askSearch({
-        query: searchQuery.trim(),
+        query,
         vault_id: askVaultId || undefined,
         collection: activeCollectionSlug,
+        history,
       });
-      setAskResult(result);
+      setAskMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: result.answer,
+          hits: result.hits,
+          mode: result.mode,
+          llm_error: result.llm_error,
+          vault_name: result.vault_name,
+        },
+      ]);
     } catch (err) {
       setAskError((err as Error).message);
     } finally {
       setAskLoading(false);
     }
+  }
+
+  function handleNewAskChat() {
+    setAskMessages([]);
+    setAskDraft("");
+    setAskError(null);
   }
 
   function toggleTag(slug: string) {
@@ -255,13 +286,7 @@ export function WorkspacePage({
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
                 searchMode={searchMode}
-                onSearchModeChange={(mode) => {
-                  setSearchMode(mode);
-                  if (mode === "keyword") {
-                    setAskResult(null);
-                    setAskError(null);
-                  }
-                }}
+                onSearchModeChange={setSearchMode}
                 tags={tagsQuery.data || []}
                 selectedTags={selectedTags}
                 onToggleTag={toggleTag}
@@ -274,15 +299,16 @@ export function WorkspacePage({
 
               {searchMode === "ask" && (
                 <AskSearchPanel
-                  query={searchQuery}
-                  onQueryChange={setSearchQuery}
+                  query={askDraft}
+                  onQueryChange={setAskDraft}
                   vaults={vaults}
                   vaultId={askVaultId}
                   onVaultIdChange={setAskVaultId}
                   loading={askLoading}
-                  result={askResult}
+                  messages={askMessages}
                   error={askError}
                   onAsk={handleAskSearch}
+                  onNewChat={handleNewAskChat}
                   onOpenItem={handleOpenItemById}
                 />
               )}

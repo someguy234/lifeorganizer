@@ -20,7 +20,11 @@ from lifeorganizer.workflows.service import slugify
 
 logger = logging.getLogger(__name__)
 
-CompleteFn = Callable[[Settings, str, str], str]
+ChatTurn = dict[str, str]
+CompleteFn = Callable[..., str]
+
+_MAX_HISTORY_TURNS = 20
+_MAX_HISTORY_CHARS = 8000
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_#-]+")
 
@@ -226,9 +230,46 @@ def _openai_message_text(data: dict[str, Any]) -> str:
     return ""
 
 
-def complete_with_llm(settings: Settings, system: str, user: str) -> str:
+def normalize_history(history: list[Any] | None) -> list[ChatTurn]:
+    cleaned: list[ChatTurn] = []
+    for raw in history or []:
+        if isinstance(raw, dict):
+            role = str(raw.get("role") or "").strip().lower()
+            content = str(raw.get("content") or "").strip()
+        else:
+            role = str(getattr(raw, "role", "") or "").strip().lower()
+            content = str(getattr(raw, "content", "") or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            continue
+        if cleaned and cleaned[-1]["role"] == role:
+            cleaned[-1] = {"role": role, "content": content[:_MAX_HISTORY_CHARS]}
+            continue
+        if not cleaned and role != "user":
+            continue
+        cleaned.append({"role": role, "content": content[:_MAX_HISTORY_CHARS]})
+    if cleaned and cleaned[-1]["role"] == "user":
+        cleaned.pop()
+    trimmed = cleaned[-_MAX_HISTORY_TURNS:]
+    if trimmed and trimmed[0]["role"] != "user":
+        trimmed = trimmed[1:]
+    return trimmed
+
+
+def _retrieval_query(query: str, history: list[ChatTurn]) -> str:
+    prior_users = [turn["content"] for turn in history if turn["role"] == "user"][-3:]
+    parts = [part for part in [*prior_users, query] if part]
+    return " ".join(parts)
+
+
+def complete_with_llm(
+    settings: Settings,
+    system: str,
+    user: str,
+    history: list[ChatTurn] | None = None,
+) -> str:
     provider, model = _provider_and_model(settings)
     timeout = httpx.Timeout(60.0)
+    prior = normalize_history(history)
     if provider == "anthropic":
         if not settings.anthropic_api_key:
             raise AskSearchError("ANTHROPIC_API_KEY is required for comprehensive search")
@@ -242,9 +283,9 @@ def complete_with_llm(settings: Settings, system: str, user: str) -> str:
                 },
                 json={
                     "model": model,
-                    "max_tokens": 1200,
+                    "max_tokens": 2000,
                     "system": system,
-                    "messages": [{"role": "user", "content": user}],
+                    "messages": [*prior, {"role": "user", "content": user}],
                 },
             )
             if res.is_error:
@@ -272,6 +313,7 @@ def complete_with_llm(settings: Settings, system: str, user: str) -> str:
                 "max_completion_tokens": 2000,
                 "messages": [
                     {"role": "system", "content": system},
+                    *prior,
                     {"role": "user", "content": user},
                 ],
             },
@@ -288,7 +330,8 @@ def _build_prompt(query: str, hits: list[dict[str, Any]], *, vault_name: str | N
     corpus = f'the "{vault_name}" Obsidian vault' if vault_name else "the local knowledge library"
     system = (
         "You answer questions using only the provided LifeOrganizer notes. "
-        "Synthesize a clear, useful answer. Cite sources by title. "
+        "This is a conversation: use earlier turns for context and follow-up questions. "
+        "Synthesize a clear, useful answer in Markdown. Cite sources by title. "
         "If the notes are insufficient, say what is missing instead of inventing facts."
     )
     blocks = []
@@ -319,14 +362,16 @@ def ask_knowledge(
     collection: str | None = None,
     limit: int = 10,
     complete: CompleteFn | None = None,
+    history: list[Any] | None = None,
 ) -> dict[str, Any]:
     cleaned = (query or "").strip()
     if not cleaned:
         raise AskSearchError("Query is required")
+    prior = normalize_history(history)
     hits = retrieve_for_question(
         session,
         settings,
-        cleaned,
+        _retrieval_query(cleaned, prior),
         vault=vault,
         collection=collection,
         limit=limit,
@@ -336,7 +381,10 @@ def ask_knowledge(
     llm_error: str | None = None
     answer: str
     try:
-        answer = completer(settings, system, user)
+        try:
+            answer = completer(settings, system, user, prior)
+        except TypeError:
+            answer = completer(settings, system, user)
         mode = "llm"
     except Exception as exc:  # noqa: BLE001 — fall back to retrieved notes
         logger.warning("LLM comprehensive search failed: %s", exc)
@@ -360,6 +408,7 @@ def ask_knowledge(
         "vault_id": vault.id if vault else None,
         "vault_name": vault.name if vault else None,
         "hits": hits,
+        "history": prior,
         "collection_ids": parse_id_list(vault.collection_ids_json) if vault else [],
         "tag_slugs": [slugify(s) for s in parse_id_list(vault.tag_slugs_json)] if vault else [],
     }

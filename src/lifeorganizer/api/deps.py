@@ -11,7 +11,15 @@ from sqlalchemy.orm import Session
 from lifeorganizer.api.auth import SESSION_COOKIE, session_token_valid, tokens_match
 from lifeorganizer.config import Settings
 
-_bearer_scheme = HTTPBearer(auto_error=False)
+_bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="BearerAuth",
+    description=(
+        "Bearer token matching `LIFEORG_API_TOKEN`. Required only when `LIFEORG_API_TOKEN` "
+        "is configured on the server; browser sessions may also authenticate via the "
+        "`lifeorg_session` cookie set by `POST /api/v1/auth/login`."
+    ),
+)
 
 
 def get_app_settings(request: Request) -> Settings:

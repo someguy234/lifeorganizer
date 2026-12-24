@@ -8,18 +8,24 @@ from sqlalchemy.orm import Session
 
 from lifeorganizer.adapters.agent_reach import is_agent_reach_available
 from lifeorganizer.api.deps import get_app_settings, get_db
+from lifeorganizer.api.schemas import HealthResponse
 from lifeorganizer.config import Settings
 from lifeorganizer.db.models import IngestionJob
 
 router = APIRouter(prefix="/api/v1", tags=["health"])
 
 
-@router.get("/health")
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    summary="Check service health",
+)
 def get_health(
     request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Return database connectivity, background worker status, queue depth, and backup state."""
     db_ok = True
     queued_jobs = 0
     try:

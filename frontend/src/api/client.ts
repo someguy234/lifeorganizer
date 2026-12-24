@@ -30,6 +30,7 @@ export interface KnowledgeItem {
   source_url_confidence: "verified" | "likely" | "ambiguous" | "none";
   candidate_urls: CandidateUrl[];
   original_post_url: string;
+  source_title?: string | null;
   platform: string;
   author_handle?: string | null;
   thumbnail_url?: string | null;
@@ -171,6 +172,11 @@ export interface AskSearchHit {
   excerpt: string;
 }
 
+export interface AskChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface AskSearchResult {
   query: string;
   mode: "llm" | "retrieval";
@@ -179,6 +185,7 @@ export interface AskSearchResult {
   vault_id?: string | null;
   vault_name?: string | null;
   hits: AskSearchHit[];
+  history?: AskChatTurn[];
 }
 
 export interface FeedSource {
@@ -251,6 +258,10 @@ export interface SourceSummary {
   item_count: number;
   items: SourceItemSummary[];
   latest_job?: SourceLatestJob | null;
+}
+
+export function isHttpUrl(url?: string | null): boolean {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()));
 }
 
 const API_BASE = "/api/v1";
@@ -386,6 +397,32 @@ export const api = {
     method: "POST",
     body: JSON.stringify(body),
   }),
+  ingestContent: (body: {
+    content: string;
+    title?: string;
+    author?: string;
+    source_type?: "email" | "text" | "note" | "newsletter";
+    content_type?: "auto" | "plain" | "markdown" | "html";
+    source_url?: string;
+    external_id?: string;
+    published_at?: string;
+    user_hint?: string;
+    suggested_collection_id?: string;
+    extractor_backend?: string;
+    force_reprocess?: boolean;
+  }) =>
+    apiFetch<{
+      job_id: string | null;
+      source_post_id: string;
+      canonical_url: string;
+      platform: string;
+      title?: string | null;
+      duplicate: boolean;
+      status: string;
+    }>("/ingest/content", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   ingestBatch: (
     urls: string[],
     suggested_collection_id?: string,
@@ -529,8 +566,13 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
-  askSearch: (body: { query: string; vault_id?: string; collection?: string; limit?: number }) =>
-    apiFetch<AskSearchResult>("/search/ask", { method: "POST", body: JSON.stringify(body) }),
+  askSearch: (body: {
+    query: string;
+    vault_id?: string;
+    collection?: string;
+    limit?: number;
+    history?: AskChatTurn[];
+  }) => apiFetch<AskSearchResult>("/search/ask", { method: "POST", body: JSON.stringify(body) }),
 };
 
 export const TAG_COLOR_CLASSES: Record<string, string> = {

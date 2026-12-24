@@ -5,3 +5,99 @@
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
 }
+
+.ask-markdown > :first-child {
+  margin-top: 0;
+}
+
+.ask-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.ask-markdown h1,
+.ask-markdown h2,
+.ask-markdown h3,
+.ask-markdown h4 {
+  margin: 0.9em 0 0.4em;
+  font-weight: 650;
+  line-height: 1.3;
+  color: #0f172a;
+}
+
+.ask-markdown h1 { font-size: 1.15rem; }
+.ask-markdown h2 { font-size: 1.05rem; }
+.ask-markdown h3,
+.ask-markdown h4 { font-size: 0.95rem; }
+
+.ask-markdown p,
+.ask-markdown ul,
+.ask-markdown ol,
+.ask-markdown pre,
+.ask-markdown blockquote,
+.ask-markdown table {
+  margin: 0.55em 0;
+}
+
+.ask-markdown ul,
+.ask-markdown ol {
+  padding-left: 1.25rem;
+}
+
+.ask-markdown ul { list-style: disc; }
+.ask-markdown ol { list-style: decimal; }
+
+.ask-markdown li + li {
+  margin-top: 0.2em;
+}
+
+.ask-markdown a {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+
+.ask-markdown strong { font-weight: 650; }
+
+.ask-markdown code {
+  border-radius: 0.3rem;
+  background: #f1f5f9;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.8rem;
+}
+
+.ask-markdown pre {
+  overflow-x: auto;
+  border-radius: 0.6rem;
+  background: #0f172a;
+  padding: 0.75rem 0.9rem;
+  color: #e2e8f0;
+}
+
+.ask-markdown pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.ask-markdown blockquote {
+  border-left: 3px solid #cbd5e1;
+  padding-left: 0.75rem;
+  color: #475569;
+}
+
+.ask-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.ask-markdown th,
+.ask-markdown td {
+  border: 1px solid #e2e8f0;
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.ask-markdown th {
+  background: #f8fafc;
+  font-weight: 600;
+}

@@ -16,6 +16,10 @@ class Platform(StrEnum):
     INSTAGRAM = "instagram"
     YOUTUBE = "youtube"
     WEB = "web"
+    EMAIL = "email"
+    NEWSLETTER = "newsletter"
+    NOTE = "note"
+    TEXT = "text"
 
 
 FetchErrorCode = Literal[

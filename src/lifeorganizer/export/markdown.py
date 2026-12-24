@@ -134,7 +134,13 @@ def export_knowledge_markdown(
             if themes:
                 lines.append(f"- **Themes:** {', '.join(themes)}")
             if item.source_post and item.source_post.canonical_url:
-                lines.append(f"- **Original post:** {item.source_post.canonical_url}")
+                if item.source_post.canonical_url.startswith(("http://", "https://")):
+                    lines.append(f"- **Original post:** {item.source_post.canonical_url}")
+                else:
+                    src_label = item.source_post.title or item.source_post.platform
+                    if item.source_post.author_handle:
+                        src_label = f"{src_label} ({item.source_post.author_handle})"
+                    lines.append(f"- **Original source ({item.source_post.platform}):** {src_label}")
             lines.append("")
             lines.append(f"**What it is:** {item.summary_what}")
             lines.append("")

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.api.deps import get_app_settings, get_db, require_api_auth
+from lifeorganizer.api.schemas import NotionBindingResponse, NotionSyncResponse
 from lifeorganizer.config import Settings
 from lifeorganizer.db.models import (
     Collection,
@@ -60,19 +61,29 @@ def _get_publisher(request: Request, settings: Settings) -> NotionPublisher | No
     return NotionPublisher(NotionClient(api_key=settings.notion_api_key))
 
 
-@router.get("/notion/bindings")
+@router.get(
+    "/notion/bindings",
+    response_model=list[NotionBindingResponse],
+    summary="List Notion sync bindings",
+)
 def list_notion_bindings(db: Session = Depends(get_db)) -> list[dict]:
+    """List all configured collection-to-Notion database bindings."""
     bindings = list(db.scalars(select(NotionSyncBinding)).all())
     return [_serialize_binding(b) for b in bindings]
 
 
-@router.post("/notion/bindings")
+@router.post(
+    "/notion/bindings",
+    response_model=NotionBindingResponse,
+    summary="Create or update a Notion sync binding",
+)
 async def upsert_notion_binding(
     body: NotionBindingUpsert,
     request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Bind a collection to a Notion database and validate target schema properties when `NOTION_API_KEY` is configured."""
     col = db.scalar(
         select(Collection).where(
             (Collection.id == body.collection_id) | (Collection.slug == body.collection_id)
@@ -122,13 +133,18 @@ async def upsert_notion_binding(
     return _serialize_binding(binding, warnings=warnings)
 
 
-@router.post("/notion/sync")
+@router.post(
+    "/notion/sync",
+    response_model=NotionSyncResponse,
+    summary="Trigger Notion sync",
+)
 async def trigger_notion_sync(
     request: Request,
     body: NotionSyncRequest | None = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
+    """Idempotently sync knowledge items to their bound Notion databases (supports dry-run mode)."""
     payload = body or NotionSyncRequest()
     publisher = _get_publisher(request, settings)
     if publisher is None:

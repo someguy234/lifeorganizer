@@ -47,7 +47,9 @@ class CliAgentExtractorBackend:
             allow_auto_create_categories=allow_auto_create_categories,
             workflow=workflow,
         )
-        user_prompt = build_user_prompt(source, inline_transcript_limit=24000)
+        user_prompt = build_user_prompt(
+            source, inline_transcript_limit=24000, inline_caption_limit=32000
+        )
         combined_stdin = f"{system_prompt}\n\n---\n\n{user_prompt}\n"
 
         argv = [

@@ -168,7 +168,7 @@ def test_ask_search_uses_vault_notes_and_mocked_llm(db_session_factory, settings
         rebuild_vault(session, vault, settings)
         session.commit()
 
-        def fake_complete(_settings, _system, user: str) -> str:
+        def fake_complete(_settings, _system, user: str, _history=None) -> str:
             assert "Ruff" in user
             assert "Zoning Reform" not in user
             return "Ruff is the saved Python linter."
@@ -207,6 +207,39 @@ def test_openai_ask_omits_temperature_for_reasoning_models(settings):
     assert captured["model"] == "gpt-6-luna"
     assert "temperature" not in captured
     assert captured["max_completion_tokens"] == 2000
+    assert captured["messages"][0]["role"] == "system"
+    assert captured["messages"][-1]["content"] == "which python linter?"
+
+
+def test_openai_ask_includes_chat_history(settings):
+    settings.ai_model = "openai:gpt-6-luna"
+    settings.openai_api_key = "test-key"
+    captured: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Ruff is faster."}}]},
+        )
+
+    with respx.mock:
+        respx.post("https://api.openai.com/v1/chat/completions").mock(side_effect=_capture)
+        answer = complete_with_llm(
+            settings,
+            "system",
+            "which one is faster?",
+            history=[
+                {"role": "user", "content": "which python linter did I save?"},
+                {"role": "assistant", "content": "You saved Ruff."},
+            ],
+        )
+
+    assert answer == "Ruff is faster."
+    roles = [msg["role"] for msg in captured["messages"]]
+    assert roles == ["system", "user", "assistant", "user"]
+    assert captured["messages"][1]["content"] == "which python linter did I save?"
+    assert captured["messages"][-1]["content"] == "which one is faster?"
 
 
 def test_openai_ask_surfaces_api_error_message(settings):
@@ -246,3 +279,39 @@ def test_ask_search_api_falls_back_without_llm(client, db_session_factory, setti
     body = res.json()
     assert body["mode"] == "retrieval"
     assert any(hit["title"] == "Ruff" for hit in body["hits"])
+
+
+def test_ask_follow_up_uses_prior_question_for_retrieval(client, db_session_factory, settings):
+    with db_session_factory() as session:
+        _seed_item(
+            session,
+            collection_slug="coding",
+            title="Ruff",
+            summary="Fast Python linter written in Rust",
+        )
+        session.commit()
+
+    captured: dict = {}
+
+    def fake_complete(_settings, _system, user: str, history=None):
+        captured["user"] = user
+        captured["history"] = history
+        return "Ruff is still the match."
+
+    client.app.state.ask_complete = fake_complete
+    res = client.post(
+        "/api/v1/search/ask",
+        json={
+            "query": "tell me more",
+            "history": [
+                {"role": "user", "content": "which python linter did I save?"},
+                {"role": "assistant", "content": "You saved Ruff."},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "llm"
+    assert any(hit["title"] == "Ruff" for hit in body["hits"])
+    assert captured["history"][0]["content"] == "which python linter did I save?"
+    assert "tell me more" in captured["user"]

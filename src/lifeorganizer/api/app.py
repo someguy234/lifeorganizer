@@ -6,9 +6,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import yaml
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from lifeorganizer.api.routes import (
@@ -33,6 +35,72 @@ from lifeorganizer.pipeline.worker import Worker
 from lifeorganizer.sync.feeds import FeedPoller
 from lifeorganizer.sync.notion_client import NotionClient
 from lifeorganizer.sync.notion_publisher import NotionPublisher
+
+OPENAPI_DESCRIPTION = """
+Local-first bookmark & video knowledge extractor API.
+
+### Authentication
+- When `LIFEORG_API_TOKEN` is **unset**, all endpoints are open for local use.
+- When `LIFEORG_API_TOKEN` is **set**, include `Authorization: Bearer <LIFEORG_API_TOKEN>` on API requests (or log in via `POST /api/v1/auth/login` for browser session cookies). Use the **Authorize** button in Swagger UI to attach your Bearer token for interactive testing.
+
+### Machine-Readable Specifications
+Import any of these URLs into Postman, Insomnia, Bruno, OpenAPI Generator, n8n, or other utilities:
+- OpenAPI JSON: `/openapi.json` (alias: `/api/v1/openapi.json`)
+- OpenAPI YAML: `/openapi.yaml` (alias: `/api/v1/openapi.yaml`)
+- Swagger UI: `/swagger` or `/docs` (aliases: `/api/v1/swagger`, `/api/v1/docs`)
+- ReDoc: `/redoc`
+""".strip()
+
+OPENAPI_TAGS = [
+    {
+        "name": "health",
+        "description": "Service, database, worker, and backup health checks.",
+    },
+    {
+        "name": "auth",
+        "description": "Session status, login, and logout for optional single-user authentication.",
+    },
+    {
+        "name": "ingest",
+        "description": "Enqueue single or batch URLs, import bookmark files, inspect ingestion jobs, and re-extract sources.",
+    },
+    {
+        "name": "items",
+        "description": "Search, filter, inspect, update, delete, and evaluate extracted knowledge items.",
+    },
+    {
+        "name": "taxonomy",
+        "description": "Manage top-level collections (categories), merge collections, re-extract collections, and list tags.",
+    },
+    {
+        "name": "workflows",
+        "description": "Create, update, delete, export, and import declarative parsing workflows.",
+    },
+    {
+        "name": "search",
+        "description": "LLM-assisted natural-language Q&A and retrieval search over knowledge items and vaults.",
+    },
+    {
+        "name": "vaults",
+        "description": "Create, configure, rebuild, browse, and download generated Obsidian markdown vaults.",
+    },
+    {
+        "name": "feeds",
+        "description": "Manage and manually poll automated feed sources (YouTube playlists, Bluesky, Instagram saved).",
+    },
+    {
+        "name": "notion",
+        "description": "Configure optional Local-to-Notion database bindings and trigger idempotent syncs.",
+    },
+]
+
+SWAGGER_UI_PARAMETERS = {
+    "persistAuthorization": True,
+    "displayRequestDuration": True,
+    "docExpansion": "list",
+    "filter": True,
+    "defaultModelsExpandDepth": 1,
+}
 
 
 def create_app(
@@ -82,8 +150,11 @@ def create_app(
             engine.dispose()
 
     app = FastAPI(
-        title="LifeOrganizer Bookmark Knowledge Extractor API",
+        title="LifeOrganizer API",
+        description=OPENAPI_DESCRIPTION,
         version="1.0.0",
+        openapi_tags=OPENAPI_TAGS,
+        swagger_ui_parameters=SWAGGER_UI_PARAMETERS,
         lifespan=lifespan,
     )
     app.state.settings = cfg
@@ -117,6 +188,34 @@ def create_app(
         search.router,
     ):
         app.include_router(router)
+
+    # Swagger UI & OpenAPI JSON/YAML endpoints (registered before the SPA catch-all)
+    @app.get("/swagger", include_in_schema=False)
+    def swagger_ui() -> HTMLResponse:
+        return get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title=f"{app.title} - Swagger UI",
+            swagger_ui_parameters=SWAGGER_UI_PARAMETERS,
+        )
+
+    @app.get("/api/v1/swagger", include_in_schema=False)
+    @app.get("/api/v1/docs", include_in_schema=False)
+    def api_v1_swagger_ui() -> HTMLResponse:
+        return get_swagger_ui_html(
+            openapi_url="/api/v1/openapi.json",
+            title=f"{app.title} - Swagger UI",
+            swagger_ui_parameters=SWAGGER_UI_PARAMETERS,
+        )
+
+    @app.get("/api/v1/openapi.json", include_in_schema=False)
+    def api_v1_openapi_json() -> JSONResponse:
+        return JSONResponse(app.openapi())
+
+    @app.get("/openapi.yaml", include_in_schema=False)
+    @app.get("/api/v1/openapi.yaml", include_in_schema=False)
+    def openapi_yaml() -> Response:
+        yaml_text = yaml.safe_dump(app.openapi(), sort_keys=False, allow_unicode=True)
+        return Response(content=yaml_text, media_type="application/yaml")
 
     # Mount compiled Vite SPA bundle when available (T061)
     dist_path = (

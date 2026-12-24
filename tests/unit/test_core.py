@@ -191,6 +191,43 @@ def test_url_verifier_rejects_social_post_as_source_url():
     asyncio.run(run())
 
 
+def test_url_verifier_allows_direct_github_repo_matching_original_url():
+    class _FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "html_url": "https://github.com/garrytan/gstack",
+                "stargazers_count": 4200,
+                "language": "TypeScript",
+                "license": {"spdx_id": "MIT"},
+                "description": "Ship agent-written code you can trust",
+                "archived": False,
+                "topics": ["claude-code", "agents"],
+            }
+
+    class _FakeHttp:
+        async def get(self, url: str, headers=None):
+            assert url == "https://api.github.com/repos/garrytan/gstack"
+            return _FakeResponse()
+
+    async def run():
+        verifier = UrlVerifier(http_client=_FakeHttp())
+        res = await verifier.verify(
+            url="https://github.com/garrytan/gstack",
+            agent_confidence="verified",
+            mode="code_repo",
+            original_post_url="https://github.com/garrytan/gstack",
+        )
+        assert res.canonical_url == "https://github.com/garrytan/gstack"
+        assert res.confidence == "verified"
+        assert res.warning is None
+        assert res.metadata is not None
+        assert res.metadata["stars"] == 4200
+
+    asyncio.run(run())
+
+
 def test_agent_budget_env_vars_override_defaults(monkeypatch):
     monkeypatch.setenv("LIFEORG_MAX_AGENT_TURNS", "35")
     monkeypatch.setenv("LIFEORG_MAX_TOOL_CALLS", "80")

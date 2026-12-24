@@ -45,15 +45,21 @@ _SOCIAL_POST_HOSTS = frozenset(
     {
         "instagram.com",
         "www.instagram.com",
+        "m.instagram.com",
         "x.com",
         "www.x.com",
+        "mobile.x.com",
         "twitter.com",
         "www.twitter.com",
+        "mobile.twitter.com",
         "bsky.app",
         "tiktok.com",
         "www.tiktok.com",
+        "m.tiktok.com",
+        "vm.tiktok.com",
         "youtube.com",
         "www.youtube.com",
+        "m.youtube.com",
         "youtu.be",
     }
 )
@@ -103,10 +109,16 @@ class UrlVerifier:
         except Exception:
             return VerificationResult(canonical_url=None, confidence="none", warning="invalid_url")
 
-        # Never store the original social post URL itself as the external source_url
+        # Never store an original social media post URL itself as the external source_url,
+        # but allow direct project/repository URLs (e.g. a submitted GitHub repo) to match.
         if original_post_url:
             try:
-                if canonical.rstrip("/") == clean_url(original_post_url).rstrip("/"):
+                orig_canonical = clean_url(original_post_url)
+                orig_host = (urlparse(orig_canonical).hostname or "").lower()
+                if (
+                    orig_host in _SOCIAL_POST_HOSTS
+                    and canonical.rstrip("/") == orig_canonical.rstrip("/")
+                ):
                     return VerificationResult(
                         canonical_url=None,
                         confidence="none",

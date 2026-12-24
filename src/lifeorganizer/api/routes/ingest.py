@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.adapters.base import FetchError
 from lifeorganizer.api.deps import get_db, require_api_auth
+from lifeorganizer.api.schemas import (
+    BatchIngestResponse,
+    ImportFileResponse,
+    IngestionJobDetailResponse,
+    IngestionJobResponse,
+    IngestResponse,
+    JobListResponse,
+    SourceListResponse,
+)
 from lifeorganizer.db.models import FeedSource, IngestionJob, KnowledgeItem, SourcePost
 from lifeorganizer.sync.feeds import parse_bookmark_export
 
@@ -19,12 +29,49 @@ router = APIRouter(prefix="/api/v1", tags=["ingest"], dependencies=[Depends(requ
 
 
 class IngestRequest(BaseModel):
-    url: str = Field(min_length=4)
+    url: str | None = Field(default=None, min_length=4)
+    content: str | None = Field(default=None, min_length=1)
+    title: str | None = None
+    author: str | None = None
+    source_type: ContentSourceType = "text"
+    content_type: ContentType = "auto"
+    external_id: str | None = None
+    published_at: datetime | None = None
     user_hint: str | None = None
     suggested_collection_id: str | None = None
     extractor_backend: Literal["default", "pydantic_ai", "cli_agent"] = "default"
     manual_text: str | None = None
     force_reprocess: bool = False
+
+    @model_validator(mode="after")
+    def _require_url_or_content(self) -> IngestRequest:
+        has_url = bool(self.url and self.url.strip())
+        has_content = bool(self.content and self.content.strip())
+        if not has_url and not has_content:
+            raise ValueError("Either 'url' or 'content' must be provided")
+        return self
+
+
+class IngestContentRequest(BaseModel):
+    content: str = Field(min_length=1)
+    title: str | None = None
+    author: str | None = None
+    source_type: ContentSourceType = "text"
+    content_type: ContentType = "auto"
+    source_url: str | None = None
+    external_id: str | None = None
+    published_at: datetime | None = None
+    user_hint: str | None = None
+    suggested_collection_id: str | None = None
+    extractor_backend: Literal["default", "pydantic_ai", "cli_agent"] = "default"
+    force_reprocess: bool = False
+
+    @field_validator("content")
+    @classmethod
+    def _non_blank_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("content must not be blank")
+        return value
 
 
 class BatchIngestRequest(BaseModel):
@@ -45,6 +92,18 @@ class ReExtractRequest(BaseModel):
     replace_approved: bool = False
 
 
+def _resolve_suggested_collection(db: Session, token: str | None) -> str | None:
+    if not token or not token.strip():
+        return None
+    cleaned = token.strip()
+    col = db.scalar(
+        select(Collection).where((Collection.id == cleaned) | (Collection.slug == cleaned))
+    )
+    if col is None:
+        raise HTTPException(status_code=400, detail=f"Unknown collection: {cleaned}")
+    return col.id
+
+
 def _serialize_job(
     job: IngestionJob,
     *,
@@ -59,6 +118,7 @@ def _serialize_job(
         "source_post_id": job.source_post_id,
         "canonical_url": src.canonical_url if src else "",
         "platform": src.platform if src else "web",
+        "source_title": src.title if src else None,
         "feed_source_id": feed_id,
         "feed_source_name": feed_name,
         "job_type": job.job_type,
@@ -76,7 +136,6 @@ def _serialize_job(
     if include_detail:
         data.update(
             {
-                "source_title": src.title if src else None,
                 "author_handle": src.author_handle if src else None,
                 "fetch_warnings": json.loads(src.fetch_warnings_json or "[]") if src else [],
                 "artifact_types": [a.artifact_type for a in src.artifacts] if src else [],
@@ -89,43 +148,124 @@ def _serialize_job(
     return data
 
 
-@router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/ingest",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestResponse,
+    summary="Ingest a single URL",
+)
 def ingest_url(
     body: IngestRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Canonicalize, deduplicate, and enqueue a URL for content fetching and AI extraction."""
     queue = request.app.state.queue
+    col_id = _resolve_suggested_collection(db, body.suggested_collection_id)
+    has_url = bool(body.url and body.url.strip())
+    has_content = bool(body.content and body.content.strip())
+    use_content_flow = has_content and (
+        not has_url
+        or body.source_type != "text"
+        or bool(body.title or body.author or body.external_id)
+    )
+
     try:
-        source, job, is_dup = queue.enqueue_url(
-            db,
-            url=body.url,
-            user_hint=body.user_hint,
-            suggested_collection_id=body.suggested_collection_id,
-            extractor_backend=body.extractor_backend,
-            manual_text=body.manual_text,
-            force_reprocess=body.force_reprocess,
-            priority=50,
-        )
-    except FetchError as exc:
-        raise HTTPException(status_code=400, detail=exc.message) from exc
+        if use_content_flow:
+            source, job, is_dup = queue.enqueue_content(
+                db,
+                content=body.content or "",
+                title=body.title,
+                author=body.author,
+                source_type=body.source_type,
+                content_type=body.content_type,
+                source_url=body.url,
+                external_id=body.external_id,
+                published_at=body.published_at,
+                user_hint=body.user_hint,
+                suggested_collection_id=col_id,
+                extractor_backend=body.extractor_backend,
+                force_reprocess=body.force_reprocess,
+                priority=50,
+            )
+        else:
+            source, job, is_dup = queue.enqueue_url(
+                db,
+                url=body.url or "",
+                user_hint=body.user_hint,
+                suggested_collection_id=col_id,
+                extractor_backend=body.extractor_backend,
+                manual_text=body.manual_text or body.content,
+                force_reprocess=body.force_reprocess,
+                priority=50,
+            )
+    except (FetchError, ValueError) as exc:
+        detail = exc.message if isinstance(exc, FetchError) else str(exc)
+        raise HTTPException(status_code=400, detail=detail) from exc
 
     return {
         "job_id": job.id if job else None,
         "source_post_id": source.id,
         "canonical_url": source.canonical_url,
         "platform": source.platform,
+        "title": source.title,
         "status": job.status if job else "completed",
         "duplicate": is_dup,
     }
 
 
-@router.post("/ingest/batch", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/ingest/content", status_code=status.HTTP_202_ACCEPTED)
+def ingest_content(
+    body: IngestContentRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    queue = request.app.state.queue
+    col_id = _resolve_suggested_collection(db, body.suggested_collection_id)
+    try:
+        source, job, is_dup = queue.enqueue_content(
+            db,
+            content=body.content,
+            title=body.title,
+            author=body.author,
+            source_type=body.source_type,
+            content_type=body.content_type,
+            source_url=body.source_url,
+            external_id=body.external_id,
+            published_at=body.published_at,
+            user_hint=body.user_hint,
+            suggested_collection_id=col_id,
+            extractor_backend=body.extractor_backend,
+            force_reprocess=body.force_reprocess,
+            priority=50,
+        )
+    except (FetchError, ValueError) as exc:
+        detail = exc.message if isinstance(exc, FetchError) else str(exc)
+        raise HTTPException(status_code=400, detail=detail) from exc
+
+    return {
+        "job_id": job.id if job else None,
+        "source_post_id": source.id,
+        "canonical_url": source.canonical_url,
+        "platform": source.platform,
+        "title": source.title,
+        "status": job.status if job else "completed",
+        "duplicate": is_dup,
+    }
+
+
+@router.post(
+    "/ingest/batch",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=BatchIngestResponse,
+    summary="Ingest multiple URLs",
+)
 def ingest_batch(
     body: BatchIngestRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Enqueue up to 500 URLs in one request, returning counts for enqueued, duplicate, and invalid URLs."""
     queue = request.app.state.queue
     enqueued = 0
     duplicates = 0
@@ -166,13 +306,19 @@ def ingest_batch(
     }
 
 
-@router.post("/ingest/import-file", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/ingest/import-file",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=ImportFileResponse,
+    summary="Import URLs from a bookmark file",
+)
 async def ingest_import_file(
     request: Request,
     file: UploadFile = File(...),
     suggested_collection_id: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
+    """Parse an uploaded HTML, JSON, CSV, or plain-text bookmark export and enqueue up to 500 discovered URLs."""
     raw = (await file.read()).decode("utf-8", errors="replace")
     urls = parse_bookmark_export(raw, filename=file.filename or "")
     if not urls:
@@ -194,13 +340,22 @@ async def ingest_import_file(
     return {"discovered": len(urls), "enqueued_count": enqueued, "duplicate_count": duplicates}
 
 
-@router.get("/jobs")
+@router.get(
+    "/jobs",
+    response_model=JobListResponse,
+    summary="List ingestion jobs",
+)
 def list_jobs(
-    status_filter: str | None = Query(default=None, alias="status"),
+    status_filter: str | None = Query(
+        default=None,
+        alias="status",
+        description="Filter jobs by status (e.g. queued, fetching, extracting, completed, failed, needs_review).",
+    ),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    """List recent ingestion jobs ordered newest first."""
     stmt = select(IngestionJob)
     count_stmt = select(func.count()).select_from(IngestionJob)
     if status_filter:
@@ -215,8 +370,13 @@ def list_jobs(
     return {"items": [_serialize_job(j, feed_names=feed_names) for j in jobs], "total": total}
 
 
-@router.get("/jobs/{job_id}")
+@router.get(
+    "/jobs/{job_id}",
+    response_model=IngestionJobDetailResponse,
+    summary="Get ingestion job details",
+)
 def get_job(job_id: str, db: Session = Depends(get_db)) -> dict:
+    """Return full details for an ingestion job including agent trace, warnings, artifacts, and token usage."""
     job = db.get(IngestionJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Ingestion job not found")
@@ -224,13 +384,19 @@ def get_job(job_id: str, db: Session = Depends(get_db)) -> dict:
     return _serialize_job(job, include_detail=True, feed_names=feed_names)
 
 
-@router.post("/jobs/{job_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/jobs/{job_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestionJobResponse,
+    summary="Retry an ingestion job",
+)
 def retry_job(
     job_id: str,
     request: Request,
     body: RetryJobRequest | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Re-queue an existing job, optionally forcing a fresh fetch or providing manual fallback text."""
     queue = request.app.state.queue
     payload = body or RetryJobRequest()
     try:
@@ -246,14 +412,19 @@ def retry_job(
     return _serialize_job(job)
 
 
-@router.get("/sources")
+@router.get(
+    "/sources",
+    response_model=SourceListResponse,
+    summary="List ingested source posts",
+)
 def list_sources(
-    q: str | None = Query(default=None),
-    platform: str | None = Query(default=None),
+    q: str | None = Query(default=None, description="Search canonical URL, title, or author handle."),
+    platform: str | None = Query(default=None, description="Filter by source platform (youtube, instagram, bluesky, x, web)."),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> dict:
+    """List ingested source posts with their extracted knowledge items and latest job status."""
     stmt = select(SourcePost).options(
         selectinload(SourcePost.items).selectinload(KnowledgeItem.collection),
         selectinload(SourcePost.jobs),
@@ -330,13 +501,19 @@ def list_sources(
     return {"items": rows, "total": total}
 
 
-@router.post("/sources/{source_id}/re-extract", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/sources/{source_id}/re-extract",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestionJobResponse,
+    summary="Re-extract a source post",
+)
 def re_extract_source(
     source_id: str,
     request: Request,
     body: ReExtractRequest | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Enqueue a re-extraction job using previously fetched source artifacts."""
     queue = request.app.state.queue
     payload = body or ReExtractRequest()
     source = db.get(SourcePost, source_id)

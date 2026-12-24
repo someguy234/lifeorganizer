@@ -10,6 +10,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from lifeorganizer.api.deps import get_db, require_api_auth
+from lifeorganizer.api.schemas import (
+    CollectionMergeResponse,
+    CollectionReExtractResponse,
+    CollectionResponse,
+    TagWithCountResponse,
+)
 from lifeorganizer.db.models import (
     Collection,
     IngestionJob,
@@ -98,16 +104,27 @@ def _serialize_collection(db: Session, col: Collection) -> dict:
     }
 
 
-@router.get("/collections")
+@router.get(
+    "/collections",
+    response_model=list[CollectionResponse],
+    summary="List collections",
+)
 def list_collections(db: Session = Depends(get_db)) -> list[dict]:
+    """List all top-level collections (categories) with item counts, effective workflow, and Notion binding status."""
     cols = list(
         db.scalars(select(Collection).order_by(Collection.sort_order, Collection.slug)).all()
     )
     return [_serialize_collection(db, c) for c in cols]
 
 
-@router.post("/collections", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/collections",
+    status_code=status.HTTP_201_CREATED,
+    response_model=CollectionResponse,
+    summary="Create a collection",
+)
 def create_collection(body: CollectionCreate, db: Session = Depends(get_db)) -> dict:
+    """Create a new top-level collection with optional extraction instructions and workflow link."""
     slug = slugify(body.slug or body.name)
     if db.scalar(select(Collection).where(Collection.slug == slug)) is not None:
         raise HTTPException(status_code=400, detail=f"Collection slug {slug!r} already exists")
@@ -131,10 +148,15 @@ def create_collection(body: CollectionCreate, db: Session = Depends(get_db)) -> 
     return _serialize_collection(db, col)
 
 
-@router.patch("/collections/{collection_id}")
+@router.patch(
+    "/collections/{collection_id}",
+    response_model=CollectionResponse,
+    summary="Update a collection",
+)
 def update_collection(
     collection_id: str, body: CollectionUpdate, db: Session = Depends(get_db)
 ) -> dict:
+    """Partially update a collection by ID or slug."""
     col = db.scalar(
         select(Collection).where(
             (Collection.id == collection_id) | (Collection.slug == collection_id)
@@ -153,13 +175,18 @@ def update_collection(
     return _serialize_collection(db, col)
 
 
-@router.post("/collections/{collection_id}/merge")
+@router.post(
+    "/collections/{collection_id}/merge",
+    response_model=CollectionMergeResponse,
+    summary="Merge one collection into another",
+)
 def merge_collection(
     collection_id: str,
     body: CollectionMergeRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Move all items from the source collection into the target collection and delete the source collection."""
     source = db.scalar(
         select(Collection).where(
             (Collection.id == collection_id) | (Collection.slug == collection_id)
@@ -186,7 +213,12 @@ def merge_collection(
 _ACTIVE_JOB_STATUSES = ("queued", "fetching", "transcribing", "extracting", "resolving")
 
 
-@router.post("/collections/{collection_id}/re-extract", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/collections/{collection_id}/re-extract",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=CollectionReExtractResponse,
+    summary="Re-extract all sources in a collection",
+)
 def re_extract_collection(
     collection_id: str,
     request: Request,
@@ -248,11 +280,16 @@ def re_extract_collection(
     }
 
 
-@router.get("/tags")
+@router.get(
+    "/tags",
+    response_model=list[TagWithCountResponse],
+    summary="List tags",
+)
 def list_tags(
-    collection: str | None = Query(default=None),
+    collection: str | None = Query(default=None, description="Optionally filter tags to a single collection slug or ID."),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    """List tags ordered by item count descending."""
     col_id: str | None = None
     if collection:
         col = db.scalar(

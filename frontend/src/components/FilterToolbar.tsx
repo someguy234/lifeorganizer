@@ -101,6 +101,10 @@ export function FilterToolbar({
             <option value="bluesky">Bluesky</option>
             <option value="instagram">Instagram</option>
             <option value="web">Web / GitHub</option>
+            <option value="email">Email</option>
+            <option value="newsletter">Newsletter</option>
+            <option value="note">Note</option>
+            <option value="text">Text / Content</option>
           </select>
 
           <span className="text-xs text-slate-500">{total} items</span>
