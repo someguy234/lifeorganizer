@@ -30,6 +30,7 @@ from lifeorganizer.api.schemas import (
 from lifeorganizer.db.fts import delete_item_fts, search_fts_ids, upsert_item_fts
 from lifeorganizer.db.models import (
     Collection,
+    CollectionFolder,
     ExtractionEvaluation,
     IngestionJob,
     KnowledgeItem,
@@ -37,7 +38,9 @@ from lifeorganizer.db.models import (
     Tag,
     knowledge_item_tags,
 )
+from lifeorganizer.db.tags import prune_unused_tags
 from lifeorganizer.extraction.evaluator import run_evaluation
+from lifeorganizer.recipes import RecipeData, format_recipe_markdown, parse_recipe_json
 from lifeorganizer.vaults.service import maybe_sync_auto_vaults
 from lifeorganizer.workflows.service import slugify
 
@@ -55,17 +58,56 @@ class KnowledgeItemPatch(BaseModel):
     summary_good_for: str | None = None
     themes: list[str] | None = None
     details_markdown: str | None = None
+    recipe: RecipeData | None = None
     source_url: str | None = None
     source_url_confidence: Literal["verified", "likely", "ambiguous", "none"] | None = None
     review_status: Literal["pending_review", "needs_review", "approved", "archived"] | None = None
+    is_favorite: bool | None = None
     user_notes: str | None = None
     tags: list[str] | None = None
+
+
+def _infer_review_reason(
+    item: KnowledgeItem,
+    *,
+    parsed_recipe: RecipeData | None,
+    candidate_urls: list[dict],
+) -> str | None:
+    if item.review_status != "needs_review":
+        return None
+    if item.review_reason and item.review_reason.strip():
+        return item.review_reason.strip()
+    col = item.collection
+    col_slug = col.slug if col else ""
+    if item.source_url_confidence == "ambiguous":
+        if candidate_urls:
+            return (
+                f"Source URL is ambiguous — pick from {len(candidate_urls)} candidate URL(s) "
+                "or verify the link."
+            )
+        return "Source URL is ambiguous or failed reachability check — verify the link."
+    if item.item_type in ("coding_library", "tech_utility") and not item.source_url:
+        return "No verified GitHub repository or official homepage URL was found."
+    if (
+        item.item_type in ("recipe", "cocktail") or col_slug in ("recipes", "cocktails")
+    ) and (parsed_recipe is None or not parsed_recipe.ingredients):
+        return "No structured ingredients were extracted — check the source or add ingredients."
+    if col is not None and col.auto_created:
+        return f"Assigned to newly auto-created collection '{col.name}' — confirm or move category."
+    if not item.source_url:
+        return (
+            "No external Source URL was stored (optional if the original post itself is the "
+            "source — click Approve if everything looks good)."
+        )
+    return "Source URL verification returned a warning — check the Source URL and approve."
 
 
 def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dict:
     src = item.source_post
     col = item.collection
     sync_state = item.notion_sync_states[0] if item.notion_sync_states else None
+    parsed_recipe = parse_recipe_json(item.recipe_json)
+    candidate_urls = json.loads(item.candidate_urls_json or "[]")
     data = {
         "id": item.id,
         "source_post_id": item.source_post_id,
@@ -78,9 +120,10 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
         "summary_good_for": item.summary_good_for,
         "themes": json.loads(item.themes_json or "[]"),
         "details_markdown": item.details_markdown,
+        "recipe": parsed_recipe.model_dump() if parsed_recipe is not None else None,
         "source_url": item.source_url,
         "source_url_confidence": item.source_url_confidence,
-        "candidate_urls": json.loads(item.candidate_urls_json or "[]"),
+        "candidate_urls": candidate_urls,
         "original_post_url": src.canonical_url if src else "",
         "source_title": src.title if src else None,
         "platform": src.platform if src else "web",
@@ -88,6 +131,10 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
         "thumbnail_url": item.thumbnail_url or (src.thumbnail_url if src else None),
         "provenance_timestamp_sec": item.provenance_timestamp_sec,
         "review_status": item.review_status,
+        "review_reason": _infer_review_reason(
+            item, parsed_recipe=parsed_recipe, candidate_urls=candidate_urls
+        ),
+        "is_favorite": bool(item.is_favorite),
         "user_notes": item.user_notes,
         "tags": [
             {
@@ -127,12 +174,14 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
 )
 def list_items(
     collection: str | None = Query(default=None, description="Filter by collection slug or ID."),
+    folder: str | None = Query(default=None, description="Filter by folder slug or ID (includes all collections in that folder)."),
     tags: str | None = Query(default=None, description="Comma-separated tag names or slugs."),
     tag_mode: Literal["and", "or"] = Query(default="and", description="Combine multiple tags with AND or OR."),
     theme: str | None = Query(default=None, description="Filter by substring match on item themes."),
     q: str | None = Query(default=None, description="Full-text search (FTS5) query across titles, summaries, and details."),
     platform: str | None = Query(default=None, description="Filter by source platform."),
     review_status: str | None = Query(default=None, description="Filter by review status (pending_review, needs_review, approved, archived)."),
+    favorite: bool | None = Query(default=None, description="Filter by favorite status (true or false)."),
     sort: Literal["date_desc", "date_asc", "updated_desc", "relevance"] = Query(
         default="date_desc"
     ),
@@ -157,6 +206,20 @@ def list_items(
         if col is None:
             return {"items": [], "total": 0}
         stmt = stmt.where(KnowledgeItem.collection_id == col.id)
+    elif folder:
+        folder_obj = db.scalar(
+            select(CollectionFolder).where(
+                (CollectionFolder.slug == folder) | (CollectionFolder.id == folder)
+            )
+        )
+        if folder_obj is None:
+            return {"items": [], "total": 0}
+        folder_col_ids = list(
+            db.scalars(select(Collection.id).where(Collection.folder_id == folder_obj.id)).all()
+        )
+        if not folder_col_ids:
+            return {"items": [], "total": 0}
+        stmt = stmt.where(KnowledgeItem.collection_id.in_(folder_col_ids))
 
     if platform:
         stmt = stmt.join(SourcePost, KnowledgeItem.source_post_id == SourcePost.id).where(
@@ -165,6 +228,9 @@ def list_items(
 
     if review_status:
         stmt = stmt.where(KnowledgeItem.review_status == review_status)
+
+    if favorite is not None:
+        stmt = stmt.where(KnowledgeItem.is_favorite.is_(favorite))
 
     if theme:
         stmt = stmt.where(func.lower(KnowledgeItem.themes_json).contains(theme.strip().lower()))
@@ -235,6 +301,7 @@ def get_item(item_id: str, db: Session = Depends(get_db)) -> dict:
 
 
 def _snapshot_eval_fields(item: KnowledgeItem) -> dict[str, object]:
+    parsed_recipe = parse_recipe_json(item.recipe_json)
     return {
         "title": item.title,
         "source_url": item.source_url,
@@ -242,6 +309,7 @@ def _snapshot_eval_fields(item: KnowledgeItem) -> dict[str, object]:
         "summary_what": item.summary_what,
         "summary_good_for": item.summary_good_for,
         "details_markdown": item.details_markdown,
+        "recipe": parsed_recipe.model_dump() if parsed_recipe is not None else None,
         "themes": json.loads(item.themes_json or "[]"),
         "tags": sorted(t.name for t in item.tags),
     }
@@ -333,15 +401,31 @@ def update_item(
         "details_markdown",
         "source_url_confidence",
         "review_status",
+        "is_favorite",
         "user_notes",
     ):
         if simple_field in patch_data:
             setattr(item, simple_field, patch_data[simple_field])
 
+    if patch_data.get("review_status") in ("approved", "archived"):
+        item.review_reason = None
+
     if "themes" in patch_data and patch_data["themes"] is not None:
         item.themes_json = json.dumps([t.strip() for t in patch_data["themes"] if t.strip()])
 
+    if "recipe" in patch_data:
+        raw_recipe = patch_data["recipe"]
+        if raw_recipe is None:
+            item.recipe_json = None
+        else:
+            validated_recipe = RecipeData.model_validate(raw_recipe)
+            item.recipe_json = validated_recipe.model_dump_json()
+            if "details_markdown" not in patch_data:
+                item.details_markdown = format_recipe_markdown(validated_recipe)
+
+    removed_tag_ids: list[str] = []
     if "tags" in patch_data and patch_data["tags"] is not None:
+        previous_tag_ids = {t.id for t in item.tags}
         new_tags: list[Tag] = []
         seen: set[str] = set()
         for raw_tag in patch_data["tags"]:
@@ -362,6 +446,7 @@ def update_item(
                 db.flush()
             new_tags.append(tag_obj)
         item.tags = new_tags
+        removed_tag_ids = list(previous_tag_ids - {t.id for t in new_tags})
 
     # Mark any existing Notion sync states dirty so next sync updates them in place
     for state in item.notion_sync_states:
@@ -369,6 +454,8 @@ def update_item(
             state.sync_status = "dirty"
 
     db.flush()
+    if removed_tag_ids:
+        prune_unused_tags(db, removed_tag_ids)
     db.refresh(item)
     upsert_item_fts(db, item)
     maybe_sync_auto_vaults(
@@ -517,14 +604,20 @@ def delete_item(
     request: Request,
     db: Session = Depends(get_db),
 ) -> Response:
-    """Delete a knowledge item from SQLite, remove it from FTS5, and sync affected auto-synced vaults."""
-    item = db.get(KnowledgeItem, item_id)
+    """Delete a knowledge item from SQLite, prune any now-unused tags, remove it from FTS5, and sync affected auto-synced vaults."""
+    item = db.scalar(
+        select(KnowledgeItem)
+        .options(selectinload(KnowledgeItem.tags))
+        .where(KnowledgeItem.id == item_id)
+    )
     if item is None:
         raise HTTPException(status_code=404, detail="Knowledge item not found")
     collection_id = item.collection_id
+    candidate_tag_ids = [t.id for t in item.tags]
     delete_item_fts(db, item.id)
     db.delete(item)
     db.flush()
+    prune_unused_tags(db, candidate_tag_ids)
     maybe_sync_auto_vaults(
         db,
         request.app.state.settings,

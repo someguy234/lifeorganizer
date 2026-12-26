@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, Field, field_validator
 
 from lifeorganizer.adapters.base import FetchedComment, TranscriptSegment
+from lifeorganizer.recipes import RecipeData
 from lifeorganizer.workflows.schemas import ParsingWorkflowConfig
 
 ItemType = Literal[
@@ -15,6 +16,8 @@ ItemType = Literal[
     "politics",
     "magic_trick",
     "woodworking",
+    "recipe",
+    "cocktail",
     "concept",
     "article",
     "video_reference",
@@ -74,6 +77,7 @@ class ExtractedItemDraft(BaseModel):
     summary_good_for: str = Field(min_length=1)
     themes: list[str] = Field(default_factory=list)
     details_markdown: str | None = None
+    recipe: RecipeData | None = None
     tags: list[str] = Field(default_factory=list)
     mentioned_urls: list[str] = Field(default_factory=list)
     search_query_hint: str | None = None

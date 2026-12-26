@@ -81,16 +81,37 @@ class InstagramAdapter:
         )
         caption = info.get("description") or info.get("title") or ""
         raw_comments = info.get("comments") or []
+        uploader_tokens = {
+            str(v).strip().lstrip("@").lower()
+            for v in (
+                info.get("uploader_id"),
+                info.get("uploader"),
+                info.get("channel"),
+                info.get("channel_id"),
+            )
+            if v
+        }
         comments: list[FetchedComment] = []
-        for c in raw_comments[: config.max_comments]:
+        for idx, c in enumerate(raw_comments[: config.max_comments]):
             c_text = (c.get("text") or "").strip()
             if c_text:
+                c_author_tokens = {
+                    str(v).strip().lstrip("@").lower()
+                    for v in (c.get("author"), c.get("author_id"))
+                    if v
+                }
+                is_author = bool(
+                    c.get("author_is_uploader")
+                    or (uploader_tokens and (uploader_tokens & c_author_tokens))
+                )
                 comments.append(
                     FetchedComment(
                         author=c.get("author"),
                         text=c_text,
                         likes=c.get("like_count"),
                         is_pinned=bool(c.get("is_pinned")),
+                        is_author_reply=is_author,
+                        position=idx,
                     )
                 )
         if config.fetch_comments and not comments:

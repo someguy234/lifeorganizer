@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 from lifeorganizer.config import Settings
 from lifeorganizer.db.fts import search_fts_ids_any
 from lifeorganizer.db.models import Collection, KnowledgeItem, ObsidianVault
+from lifeorganizer.recipes import format_recipe_markdown, parse_recipe_json, recipe_fts_text
 from lifeorganizer.vaults.service import matching_items, parse_id_list, read_vault_note, vault_root
 from lifeorganizer.workflows.service import slugify
 
@@ -61,6 +62,9 @@ def _item_blob(item: KnowledgeItem) -> str:
         )
     if item.collection is not None:
         parts.append(item.collection.name)
+    recipe_text = recipe_fts_text(parse_recipe_json(item.recipe_json))
+    if recipe_text:
+        parts.append(recipe_text)
     return " ".join(parts)
 
 
@@ -188,6 +192,10 @@ def retrieve_for_question(
                 excerpt = note[:1200]
             except Exception:  # noqa: BLE001
                 excerpt = item.summary_what
+        elif item.recipe_json:
+            parsed_recipe = parse_recipe_json(item.recipe_json)
+            if parsed_recipe is not None:
+                excerpt = f"{item.summary_what}\n\n{format_recipe_markdown(parsed_recipe)}"[:1600]
         score = 1.0 - (idx * 0.04)
         hits.append(_serialize_hit(item, score=score, excerpt=excerpt))
     return hits

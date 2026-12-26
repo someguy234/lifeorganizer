@@ -1,9 +1,10 @@
-import { ExternalLink, FileText, GitBranch } from "lucide-react";
+import { ExternalLink, FileText, GitBranch, Star } from "lucide-react";
 import { isHttpUrl, KnowledgeItem, TAG_COLOR_CLASSES } from "../api/client";
 
 interface Props {
   items: KnowledgeItem[];
   onSelect: (item: KnowledgeItem) => void;
+  onToggleFavorite?: (item: KnowledgeItem) => void;
 }
 
 function formatDate(iso: string) {
@@ -22,7 +23,7 @@ function shortUrl(url: string) {
   return url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 38);
 }
 
-export function ItemsTableView({ items, onSelect }: Props) {
+export function ItemsTableView({ items, onSelect, onToggleFavorite }: Props) {
   if (items.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
@@ -51,16 +52,46 @@ export function ItemsTableView({ items, onSelect }: Props) {
             >
               <td className="max-w-md px-3 py-3 align-top">
                 <div className="flex items-start gap-2">
-                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                  {onToggleFavorite ? (
+                    <button
+                      type="button"
+                      aria-label={item.is_favorite ? "Remove from favorites" : "Add to favorites"}
+                      aria-pressed={Boolean(item.is_favorite)}
+                      title={item.is_favorite ? "Remove from favorites" : "Add to favorites"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleFavorite(item);
+                      }}
+                      className="mt-0.5 shrink-0 rounded p-0.5 text-slate-400 transition hover:bg-amber-50 hover:text-amber-500"
+                    >
+                      <Star
+                        className={`h-4 w-4 ${
+                          item.is_favorite
+                            ? "fill-amber-400 text-amber-500"
+                            : "text-slate-300 hover:text-amber-500"
+                        }`}
+                      />
+                    </button>
+                  ) : (
+                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                  )}
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-medium text-slate-900">{item.title}</span>
                       {item.review_status === "needs_review" && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        <span
+                          title={item.review_reason || "Needs review"}
+                          className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                        >
                           Review
                         </span>
                       )}
                     </div>
+                    {item.review_status === "needs_review" && item.review_reason && (
+                      <div className="mt-0.5 text-[11px] font-medium text-amber-700">
+                        Needs review: {item.review_reason}
+                      </div>
+                    )}
                     {item.topic && (
                       <div className="mt-0.5 text-xs font-medium text-indigo-700">
                         Topic: {item.topic}

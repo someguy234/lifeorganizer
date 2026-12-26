@@ -1,15 +1,26 @@
 import { useEffect, useState } from "react";
-import { Check, ExternalLink, Loader2, Microscope, RefreshCw, Trash2, X } from "lucide-react";
-import { api, Collection, ExtractionEvaluation, isHttpUrl, KnowledgeItem } from "../api/client";
+import { AlertTriangle, Check, ChefHat, ExternalLink, Loader2, Microscope, RefreshCw, Star, Trash2, X } from "lucide-react";
+import {
+  api,
+  Collection,
+  CollectionFolder,
+  ExtractionEvaluation,
+  isHttpUrl,
+  KnowledgeItem,
+  RecipeData,
+} from "../api/client";
+import { RecipeDetailSection } from "./RecipeDetailSection";
+import { renderGroupedCollectionOptions } from "../utils/collectionGrouping";
 
 interface Props {
   item: KnowledgeItem | null;
   collections: Collection[];
+  folders?: CollectionFolder[];
   onClose: () => void;
   onUpdated: () => void;
 }
 
-export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Props) {
+export function ItemDetailDrawer({ item, collections, folders = [], onClose, onUpdated }: Props) {
   const [detail, setDetail] = useState<KnowledgeItem | null>(item);
   const [title, setTitle] = useState("");
   const [topic, setTopic] = useState("");
@@ -86,6 +97,19 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
     }
   }
 
+  async function handleToggleFavorite() {
+    if (!detail) return;
+    const nextVal = !detail.is_favorite;
+    setDetail({ ...detail, is_favorite: nextVal });
+    try {
+      const updated = await api.updateItem(detail.id, { is_favorite: nextVal });
+      setDetail(updated);
+      onUpdated();
+    } catch {
+      setDetail({ ...detail, is_favorite: !nextVal });
+    }
+  }
+
   async function handleRunEvaluator() {
     if (!detail) return;
     const ev = await api.triggerItemEvaluation(detail.id);
@@ -105,6 +129,26 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
     onUpdated();
   }
 
+  const isCocktailContext =
+    Boolean(detail.recipe?.is_cocktail) ||
+    detail.item_type === "cocktail" ||
+    detail.collection_slug === "cocktails";
+
+  async function handleSaveRecipe(updatedRecipe: RecipeData) {
+    if (!detail) return;
+    const isDrink = Boolean(updatedRecipe.is_cocktail || isCocktailContext);
+    await savePatch({
+      recipe: isDrink ? { ...updatedRecipe, is_cocktail: true } : updatedRecipe,
+      item_type: isDrink ? "cocktail" : "recipe",
+    });
+  }
+
+  const isRecipeContext =
+    Boolean(detail.recipe) ||
+    isCocktailContext ||
+    detail.item_type === "recipe" ||
+    detail.collection_slug === "recipes";
+
   const deepPostUrl =
     detail.provenance_timestamp_sec && detail.platform === "youtube"
       ? `${detail.original_post_url}${detail.original_post_url.includes("?") ? "&" : "?"}t=${detail.provenance_timestamp_sec}`
@@ -112,9 +156,27 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/30">
-      <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-xl">
+      <div
+        className={`flex h-full w-full flex-col bg-white shadow-xl ${
+          isRecipeContext ? "max-w-2xl" : "max-w-xl"
+        }`}
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleToggleFavorite}
+              aria-label={detail.is_favorite ? "Remove from favorites" : "Add to favorites"}
+              aria-pressed={Boolean(detail.is_favorite)}
+              title={detail.is_favorite ? "Remove from favorites" : "Add to favorites"}
+              className="rounded-lg p-1 text-slate-400 transition hover:bg-amber-50 hover:text-amber-500"
+            >
+              <Star
+                className={`h-5 w-5 ${
+                  detail.is_favorite ? "fill-amber-400 text-amber-500" : "text-slate-400"
+                }`}
+              />
+            </button>
             <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
               {detail.review_status}
             </span>
@@ -134,6 +196,37 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm">
+          {detail.review_status === "needs_review" && (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <div className="font-semibold text-amber-900">Why this needs review</div>
+                  <p className="mt-0.5 leading-relaxed text-amber-800">
+                    {detail.review_reason ||
+                      "Source URL or extracted details need confirmation. Update if needed, or click Save & Approve."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  savePatch({
+                    review_status: "approved",
+                    source_url_confidence: sourceUrl ? "verified" : detail.source_url_confidence,
+                  })
+                }
+                className="shrink-0 rounded-lg bg-amber-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                Approve
+              </button>
+            </div>
+          )}
+
           <div>
             <label className="text-xs font-medium text-slate-500">Title</label>
             <input
@@ -143,6 +236,41 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
             />
           </div>
 
+          {detail.recipe ? (
+            <RecipeDetailSection
+              title={title || detail.title}
+              recipe={detail.recipe}
+              isCocktail={isCocktailContext}
+              thumbnailUrl={detail.thumbnail_url}
+              originalPostUrl={detail.original_post_url}
+              platform={detail.platform}
+              saving={saving}
+              onSaveRecipe={handleSaveRecipe}
+            />
+          ) : isRecipeContext ? (
+            <div className="flex items-center justify-between rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3.5 text-xs text-slate-600">
+              <span>No structured ingredients or steps extracted yet.</span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleSaveRecipe({
+                    is_cocktail: isCocktailContext,
+                    servings: isCocktailContext ? 1 : 4,
+                    servings_unit: isCocktailContext ? "cocktail" : "servings",
+                    ingredient_source: "manual",
+                    ingredients: [],
+                    instructions: [],
+                    notes: [],
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-800"
+              >
+                <ChefHat className="h-3.5 w-3.5" />{" "}
+                {isCocktailContext ? "Add Structured Cocktail" : "Add Structured Recipe"}
+              </button>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-medium text-slate-500">Top-Level Collection</label>
@@ -151,12 +279,7 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
                 onChange={(e) => setCollectionId(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
               >
-                {collections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.icon ? `${c.icon} ` : ""}
-                    {c.name}
-                  </option>
-                ))}
+                {renderGroupedCollectionOptions(collections, folders)}
               </select>
             </div>
             <div>
@@ -276,7 +399,7 @@ export function ItemDetailDrawer({ item, collections, onClose, onUpdated }: Prop
             {detail.provenance_quote && (
               <p className="italic text-slate-600">&ldquo;{detail.provenance_quote}&rdquo;</p>
             )}
-            {detail.details_markdown && (
+            {detail.details_markdown && !detail.recipe && (
               <pre className="mt-2 whitespace-pre-wrap font-sans text-slate-700">
                 {detail.details_markdown}
               </pre>

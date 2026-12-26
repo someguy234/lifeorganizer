@@ -146,7 +146,7 @@ class YouTubeAdapter:
         raw_comments = info.get("comments") or []
         comments: list[FetchedComment] = []
         uploader_id = info.get("uploader_id") or info.get("channel_id")
-        for c in raw_comments[: config.max_comments]:
+        for idx, c in enumerate(raw_comments[: config.max_comments]):
             c_text = (c.get("text") or "").strip()
             if not c_text:
                 continue
@@ -160,6 +160,7 @@ class YouTubeAdapter:
                         c.get("author_is_uploader")
                         or (uploader_id and c.get("author_id") == uploader_id)
                     ),
+                    position=idx,
                 )
             )
         if config.fetch_comments and not comments:

@@ -9,6 +9,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from lifeorganizer.db.models import KnowledgeItem
+from lifeorganizer.recipes import parse_recipe_json, recipe_fts_text
 
 FTS_CREATE_SQL = """
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_items_fts USING fts5(
@@ -55,6 +56,9 @@ def upsert_item_fts(session: Session, item: KnowledgeItem) -> None:
             excerpt_parts.append(item.source_post.caption_text[:1000])
     if item.provenance_quote:
         excerpt_parts.append(item.provenance_quote)
+    recipe_text = recipe_fts_text(parse_recipe_json(item.recipe_json))
+    if recipe_text:
+        excerpt_parts.append(recipe_text)
     source_excerpt = " ".join(excerpt_parts)
 
     session.execute(

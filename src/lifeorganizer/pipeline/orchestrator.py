@@ -31,6 +31,7 @@ from lifeorganizer.db.models import (
     Tag,
     utcnow,
 )
+from lifeorganizer.db.tags import prune_unused_tags
 from lifeorganizer.extraction.base import (
     CollectionSpec,
     ExtractionResult,
@@ -40,6 +41,7 @@ from lifeorganizer.extraction.base import (
 from lifeorganizer.extraction.cli_agent_extractor import CliAgentExtractorBackend
 from lifeorganizer.extraction.pydantic_ai_agent import PydanticAIExtractorAgent
 from lifeorganizer.pipeline.content import extract_urls_from_text, is_http_url
+from lifeorganizer.recipes import format_recipe_markdown
 from lifeorganizer.resolution.http_safe import SsrfBlockedError, SsrfSafeHttpClient
 from lifeorganizer.resolution.search import SearchClient
 from lifeorganizer.resolution.verifier import UrlVerifier
@@ -59,6 +61,29 @@ TAG_PALETTE = ["blue", "green", "purple", "orange", "pink", "yellow", "brown", "
 
 def _tag_color(slug: str) -> str:
     return TAG_PALETTE[sum(ord(c) for c in slug) % len(TAG_PALETTE)]
+
+
+def _describe_verification_warning(warning: str | None) -> str | None:
+    if not warning:
+        return None
+    if warning == "github_repo_404":
+        return "Extracted GitHub repository URL returned 404 (not found) — verify or fix Source URL."
+    if warning == "github_verify_unavailable":
+        return "Could not reach GitHub API to verify the repository URL — confirm Source URL."
+    if warning == "source_url_matches_post":
+        return "Extracted Source URL pointed back to the social media post instead of an external project/recipe page."
+    if warning == "social_post_not_repo":
+        return "Only a social media post link was found instead of a code repository or project homepage."
+    if warning == "reachability_check_failed":
+        return "Could not reach the extracted Source URL to verify it — check that the link works."
+    if warning == "ssrf_blocked":
+        return "Extracted Source URL was blocked by URL safety checks — verify Source URL."
+    if warning in ("invalid_url", "invalid_url_scheme"):
+        return "Extracted Source URL was malformed — verify or fix Source URL."
+    if warning.startswith("http_"):
+        code = warning.removeprefix("http_")
+        return f"Extracted Source URL returned HTTP {code} — check that the link is valid."
+    return f"Source URL verification warning ({warning}) — confirm Source URL."
 
 
 class PipelineOrchestrator:
@@ -377,7 +402,11 @@ class PipelineOrchestrator:
         verified_items: list[tuple[Any, Collection, ParsingWorkflowConfig, Any]] = []
         for draft, col, item_wf in resolved_targets:
             candidate_url = draft.resolved_source_url
-            if not candidate_url and draft.mentioned_urls:
+            if (
+                not candidate_url
+                and draft.mentioned_urls
+                and item_wf.source_resolution_mode == "code_repo"
+            ):
                 candidate_url = draft.mentioned_urls[0]
             verification = await self.verifier.verify(
                 url=candidate_url,
@@ -388,9 +417,11 @@ class PipelineOrchestrator:
             verified_items.append((draft, col, item_wf, verification))
 
         # On re-extract, preserve approved items & user notes; replace only unapproved items
+        removed_tag_ids: set[str] = set()
         if job.job_type == "re_extract":
             for old_item in list(source.items):
                 if old_item.review_status != "approved" and not old_item.user_notes:
+                    removed_tag_ids.update(t.id for t in (old_item.tags or []))
                     session.delete(old_item)
             session.flush()
 
@@ -426,17 +457,47 @@ class PipelineOrchestrator:
                 seen_library_keys.add(library_key)
 
             review_status = "pending_review"
-            if verification.confidence == "ambiguous" or verification.warning:
-                review_status = "needs_review"
-                any_needs_review = True
-            elif (
+            review_reasons: list[str] = []
+            # For non-code_repo workflows (e.g., recipes, cocktails, tutorials, commentary),
+            # having no separate external source_url because the post itself is the source is normal.
+            benign_self_link = (
+                item_wf.source_resolution_mode != "code_repo"
+                and verification.warning in ("source_url_matches_post", "social_post_not_repo")
+            )
+            if verification.warning and not benign_self_link:
+                desc = _describe_verification_warning(verification.warning)
+                if desc:
+                    review_reasons.append(desc)
+            if verification.confidence == "ambiguous":
+                if draft.candidate_urls:
+                    review_reasons.append(
+                        f"Source URL is ambiguous — pick from {len(draft.candidate_urls)} candidate URL(s) or enter the right link."
+                    )
+                else:
+                    review_reasons.append(
+                        "Source URL confidence is ambiguous — verify or update the Source URL."
+                    )
+            if (
                 item_wf.source_resolution_mode == "code_repo"
                 and draft.item_type in ("coding_library", "tech_utility")
                 and not verification.canonical_url
             ):
-                review_status = "needs_review"
-                any_needs_review = True
-            elif col.auto_created and self.settings.auto_create_categories == "review_required":
+                review_reasons.append(
+                    "No verified GitHub repository or official homepage URL was found."
+                )
+            if (
+                (draft.item_type in ("recipe", "cocktail") or col.slug in ("recipes", "cocktails"))
+                and (draft.recipe is None or not draft.recipe.ingredients)
+            ):
+                review_reasons.append(
+                    "No structured ingredients were extracted — check the video/comments or add ingredients."
+                )
+            if col.auto_created and self.settings.auto_create_categories == "review_required":
+                review_reasons.append(
+                    f"Assigned to newly auto-created collection '{col.name}' — confirm or move to an existing category."
+                )
+
+            if review_reasons:
                 review_status = "needs_review"
                 any_needs_review = True
             elif item_wf.auto_approve_threshold == "always":
@@ -447,6 +508,18 @@ class PipelineOrchestrator:
             ):
                 review_status = "approved"
 
+            review_reason_text = " ".join(dict.fromkeys(review_reasons)) if review_reasons else None
+
+            recipe_obj = draft.recipe
+            if recipe_obj is not None and (
+                draft.item_type == "cocktail" or col.slug == "cocktails"
+            ):
+                recipe_obj = recipe_obj.model_copy(update={"is_cocktail": True})
+            recipe_json_str = recipe_obj.model_dump_json() if recipe_obj is not None else None
+            details_md = draft.details_markdown
+            if recipe_obj is not None and not (details_md and details_md.strip()):
+                details_md = format_recipe_markdown(recipe_obj)
+
             item = KnowledgeItem(
                 source_post_id=source.id,
                 collection_id=col.id,
@@ -456,7 +529,8 @@ class PipelineOrchestrator:
                 summary_what=draft.summary_what,
                 summary_good_for=draft.summary_good_for,
                 themes_json=json.dumps([t.strip() for t in draft.themes if t.strip()]),
-                details_markdown=draft.details_markdown,
+                details_markdown=details_md,
+                recipe_json=recipe_json_str,
                 source_url=verification.canonical_url,
                 thumbnail_url=verification.thumbnail_url,
                 source_url_confidence=verification.confidence,
@@ -467,6 +541,7 @@ class PipelineOrchestrator:
                 provenance_quote=draft.provenance_quote,
                 provenance_timestamp_sec=draft.provenance_timestamp_sec,
                 review_status=review_status,
+                review_reason=review_reason_text,
                 item_date=source.published_at or utcnow(),
             )
             session.add(item)
@@ -497,6 +572,9 @@ class PipelineOrchestrator:
             # Sync FTS5 index
             upsert_item_fts(session, item)
             created_items.append((item, col, item_wf))
+
+        if removed_tag_ids:
+            prune_unused_tags(session, removed_tag_ids)
 
         job.items_extracted_count = len(created_items)
         if skipped_duplicates:

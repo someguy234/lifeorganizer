@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.db.models import Collection, KnowledgeItem
+from lifeorganizer.recipes import format_recipe_markdown, parse_recipe_json
 
 
 def _themes(item: KnowledgeItem) -> list[str]:
@@ -146,8 +147,13 @@ def export_knowledge_markdown(
             lines.append("")
             lines.append(f"**Good for:** {item.summary_good_for}")
             lines.append("")
-            if item.details_markdown and item.details_markdown.strip():
-                lines.append(item.details_markdown.strip())
+            body_md = item.details_markdown.strip() if item.details_markdown and item.details_markdown.strip() else ""
+            if not body_md and item.recipe_json:
+                parsed_recipe = parse_recipe_json(item.recipe_json)
+                if parsed_recipe is not None:
+                    body_md = format_recipe_markdown(parsed_recipe)
+            if body_md:
+                lines.append(body_md)
                 lines.append("")
 
     return "\n".join(lines).rstrip() + "\n", len(items)

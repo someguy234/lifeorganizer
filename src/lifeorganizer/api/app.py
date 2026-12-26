@@ -136,6 +136,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        health.install_health_access_log_filter()
         if start_worker:
             await worker.start()
         if start_worker and backup_scheduler is not None:

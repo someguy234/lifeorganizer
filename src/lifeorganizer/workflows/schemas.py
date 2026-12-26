@@ -42,6 +42,13 @@ class ParsingWorkflowRead(ParsingWorkflowConfig):
     updated_at: datetime
 
 
+class FolderYamlEntry(BaseModel):
+    slug: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    icon: str | None = None
+    sort_order: int = 0
+
+
 class CollectionYamlEntry(BaseModel):
     slug: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=1, max_length=120)
@@ -49,6 +56,7 @@ class CollectionYamlEntry(BaseModel):
     description: str | None = None
     extraction_instructions: str | None = None
     workflow_slug: str | None = None
+    folder_slug: str | None = None
     source_resolution_mode: SourceResolutionMode | None = None
     default_view: Literal["table", "gallery"] = "table"
 
@@ -56,4 +64,5 @@ class CollectionYamlEntry(BaseModel):
 class WorkflowsYamlBundle(BaseModel):
     version: int = 1
     workflows: list[ParsingWorkflowConfig] = Field(default_factory=list)
+    folders: list[FolderYamlEntry] = Field(default_factory=list)
     collections: list[CollectionYamlEntry] = Field(default_factory=list)

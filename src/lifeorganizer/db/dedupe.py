@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.db.fts import delete_item_fts
 from lifeorganizer.db.models import KnowledgeItem, NotionSyncState
+from lifeorganizer.db.tags import prune_unused_tags
 from lifeorganizer.resolution.http_safe import clean_url
 
 _REVIEW_RANK = {
@@ -96,7 +97,10 @@ def dedupe_knowledge_items_by_source_url(session: Session) -> dict[str, int]:
     """
     items = list(
         session.scalars(
-            select(KnowledgeItem).options(selectinload(KnowledgeItem.notion_sync_states))
+            select(KnowledgeItem).options(
+                selectinload(KnowledgeItem.notion_sync_states),
+                selectinload(KnowledgeItem.tags),
+            )
         ).all()
     )
     groups: dict[str, list[KnowledgeItem]] = defaultdict(list)
@@ -107,6 +111,7 @@ def dedupe_knowledge_items_by_source_url(session: Session) -> dict[str, int]:
 
     deleted = 0
     groups_merged = 0
+    removed_tag_ids: set[str] = set()
     for key, group in groups.items():
         if len(group) < 2:
             continue
@@ -115,6 +120,7 @@ def dedupe_knowledge_items_by_source_url(session: Session) -> dict[str, int]:
         for dup in group:
             if dup.id == keeper.id:
                 continue
+            removed_tag_ids.update(t.id for t in (dup.tags or []))
             # Prefer keeping a Notion-synced page mapping on the survivor
             for st in list(dup.notion_sync_states):
                 existing = session.scalar(
@@ -133,4 +139,6 @@ def dedupe_knowledge_items_by_source_url(session: Session) -> dict[str, int]:
 
     if deleted:
         session.flush()
+        if removed_tag_ids:
+            prune_unused_tags(session, removed_tag_ids)
     return {"groups_merged": groups_merged, "items_deleted": deleted}

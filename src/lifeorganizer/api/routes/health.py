@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -12,7 +14,53 @@ from lifeorganizer.api.schemas import HealthResponse
 from lifeorganizer.config import Settings
 from lifeorganizer.db.models import IngestionJob
 
+HEALTH_ENDPOINT_PATH = "/api/v1/health"
+
 router = APIRouter(prefix="/api/v1", tags=["health"])
+
+
+class HealthAccessLogFilter(logging.Filter):
+    """Suppress routine 200 GET/HEAD /api/v1/health entries from uvicorn.access."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            method, path, status_code = args[1], args[2], args[4]
+            if (
+                method in ("GET", "HEAD")
+                and isinstance(path, str)
+                and path.split("?", 1)[0] == HEALTH_ENDPOINT_PATH
+                and status_code == 200
+            ):
+                return False
+            return True
+
+        msg = record.getMessage()
+        is_health_request = any(
+            marker in msg
+            for marker in (
+                f'"GET {HEALTH_ENDPOINT_PATH} ',
+                f'"GET {HEALTH_ENDPOINT_PATH}?',
+                f'"HEAD {HEALTH_ENDPOINT_PATH} ',
+                f'"HEAD {HEALTH_ENDPOINT_PATH}?',
+            )
+        )
+        if is_health_request and msg.rstrip().endswith(" 200"):
+            return False
+        return True
+
+
+def install_health_access_log_filter(
+    logger: logging.Logger | None = None,
+) -> HealthAccessLogFilter:
+    """Attach HealthAccessLogFilter once to uvicorn.access (or a custom logger)."""
+    target = logger or logging.getLogger("uvicorn.access")
+    for existing in target.filters:
+        if isinstance(existing, HealthAccessLogFilter):
+            return existing
+    log_filter = HealthAccessLogFilter()
+    target.addFilter(log_filter)
+    return log_filter
 
 
 @router.get(

@@ -88,6 +88,22 @@ class ParsingWorkflow(Base):
     collections: Mapped[list[Collection]] = relationship("Collection", back_populates="workflow")
 
 
+class CollectionFolder(Base):
+    __tablename__ = "collection_folders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    icon: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    collections: Mapped[list[Collection]] = relationship("Collection", back_populates="folder")
+
+
 class Collection(Base):
     __tablename__ = "collections"
 
@@ -99,6 +115,9 @@ class Collection(Base):
     extraction_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     workflow_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("parsing_workflows.id", ondelete="SET NULL"), nullable=True
+    )
+    folder_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("collection_folders.id", ondelete="SET NULL"), nullable=True
     )
     source_resolution_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     auto_created: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -112,6 +131,9 @@ class Collection(Base):
 
     workflow: Mapped[ParsingWorkflow | None] = relationship(
         "ParsingWorkflow", back_populates="collections"
+    )
+    folder: Mapped[CollectionFolder | None] = relationship(
+        "CollectionFolder", back_populates="collections"
     )
     items: Mapped[list[KnowledgeItem]] = relationship("KnowledgeItem", back_populates="collection")
     notion_binding: Mapped[NotionSyncBinding | None] = relationship(
@@ -278,6 +300,7 @@ class KnowledgeItem(Base):
     summary_good_for: Mapped[str] = mapped_column(Text, nullable=False)
     themes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     details_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recipe_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     thumbnail_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_url_confidence: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
@@ -288,6 +311,8 @@ class KnowledgeItem(Base):
     review_status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="pending_review"
     )
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     item_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

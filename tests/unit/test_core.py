@@ -15,6 +15,7 @@ from lifeorganizer.db.dedupe import (
     library_url_key,
 )
 from lifeorganizer.db.models import Collection, KnowledgeItem, SourcePost, Tag
+from lifeorganizer.db.seed import BUILTIN_COLLECTIONS
 from lifeorganizer.resolution.http_safe import SsrfBlockedError, SsrfSafeHttpClient, clean_url
 from lifeorganizer.resolution.search import _extract_ddg_target_url, _relaxed_github_queries
 from lifeorganizer.resolution.verifier import UrlVerifier
@@ -70,7 +71,7 @@ def test_workflow_yaml_roundtrip_and_auto_category_dedup(db_session_factory):
 
         wf_count, col_count = svc.import_yaml(session, yaml_str)
         assert wf_count >= 4
-        assert col_count >= 6
+        assert col_count >= len(BUILTIN_COLLECTIONS)
 
         # Auto-create a new category
         c1 = svc.resolve_or_auto_create_collection(
@@ -399,3 +400,142 @@ def test_dotenv_exports_openai_key_for_pydantic_ai(tmp_path, monkeypatch):
     # Verify pydantic-ai accepts the OpenAI model string without UserError
     agent = Agent("openai:gpt-4o-mini")
     assert agent is not None
+
+
+def test_delete_and_patch_item_updates_tag_counts_and_prunes_empty_tags(client):
+    app = client.app
+    with app.state.session_factory() as session:
+        coding = session.scalar(select(Collection).where(Collection.slug == "coding"))
+        recipes = session.scalar(select(Collection).where(Collection.slug == "recipes"))
+        assert coding is not None and recipes is not None
+
+        post = SourcePost(
+            platform="web",
+            canonical_url="https://example.com/tag-pruning",
+            submitted_url="https://example.com/tag-pruning",
+        )
+        session.add(post)
+        session.flush()
+
+        shared_tag = Tag(slug="shared", name="shared", collection_id=coding.id, color="blue")
+        only_one_tag = Tag(slug="only-one", name="only-one", collection_id=coding.id, color="red")
+        recipe_tag = Tag(slug="chicken", name="chicken", collection_id=recipes.id, color="yellow")
+        session.add_all([shared_tag, only_one_tag, recipe_tag])
+        session.flush()
+
+        item1 = KnowledgeItem(
+            source_post_id=post.id,
+            collection_id=coding.id,
+            title="Item One",
+            summary_what="First item",
+            summary_good_for="Testing",
+            tags=[shared_tag, only_one_tag],
+        )
+        item2 = KnowledgeItem(
+            source_post_id=post.id,
+            collection_id=recipes.id,
+            title="Item Two",
+            summary_what="Second item",
+            summary_good_for="Testing",
+            tags=[shared_tag, recipe_tag],
+        )
+        session.add_all([item1, item2])
+        session.commit()
+        item1_id = item1.id
+        item2_id = item2.id
+
+    # Initially: shared=2 globally, 1 in coding, 1 in recipes
+    all_tags = {t["slug"]: t["item_count"] for t in client.get("/api/v1/tags").json()}
+    assert all_tags == {"shared": 2, "only-one": 1, "chicken": 1}
+
+    coding_tags = {
+        t["slug"]: t["item_count"]
+        for t in client.get("/api/v1/tags", params={"collection": "coding"}).json()
+    }
+    assert coding_tags == {"shared": 1, "only-one": 1}
+
+    # Deleting item1 should decrement `shared` to 1 and prune `only-one` completely
+    res = client.delete(f"/api/v1/items/{item1_id}")
+    assert res.status_code == 204
+
+    all_tags = {t["slug"]: t["item_count"] for t in client.get("/api/v1/tags").json()}
+    assert all_tags == {"shared": 1, "chicken": 1}
+    # Coding collection now has no items, so `shared` should not appear under coding even though
+    # Tag.collection_id originally pointed at coding.
+    assert client.get("/api/v1/tags", params={"collection": "coding"}).json() == []
+
+    with app.state.session_factory() as session:
+        remaining_slugs = set(session.scalars(select(Tag.slug)).all())
+        assert remaining_slugs == {"shared", "chicken"}
+
+    # Removing `chicken` via PATCH should prune `chicken` while keeping `shared`
+    patch_res = client.patch(f"/api/v1/items/{item2_id}", json={"tags": ["shared"]})
+    assert patch_res.status_code == 200
+    all_tags = {t["slug"]: t["item_count"] for t in client.get("/api/v1/tags").json()}
+    assert all_tags == {"shared": 1}
+    with app.state.session_factory() as session:
+        assert set(session.scalars(select(Tag.slug)).all()) == {"shared"}
+
+    # Deleting item2 should prune the last remaining tag (`shared`)
+    res2 = client.delete(f"/api/v1/items/{item2_id}")
+    assert res2.status_code == 204
+    assert client.get("/api/v1/tags").json() == []
+    with app.state.session_factory() as session:
+        assert session.scalars(select(Tag)).all() == []
+
+
+def test_init_database_prunes_dangling_tag_links_and_orphan_tags(tmp_path):
+    import sqlite3
+
+    from sqlalchemy.orm import Session
+
+    from lifeorganizer.db.engine import create_db_engine
+    from lifeorganizer.db.seed import init_database
+
+    db_path = tmp_path / "orphan_tags.db"
+    engine = create_db_engine(db_path)
+    init_database(engine)
+
+    with Session(engine) as session:
+        recipes = session.scalar(select(Collection).where(Collection.slug == "recipes"))
+        assert recipes is not None
+        post = SourcePost(
+            platform="instagram",
+            canonical_url="https://www.instagram.com/reel/ORPHAN1/",
+            submitted_url="https://www.instagram.com/reel/ORPHAN1/",
+        )
+        session.add(post)
+        session.flush()
+        tag = Tag(slug="chicken", name="chicken", collection_id=recipes.id, color="yellow")
+        session.add(tag)
+        session.flush()
+        item = KnowledgeItem(
+            source_post_id=post.id,
+            collection_id=recipes.id,
+            title="Ghost Recipe",
+            summary_what="Will be raw-deleted",
+            summary_good_for="Testing",
+            tags=[tag],
+        )
+        session.add(item)
+        session.commit()
+        item_id = item.id
+    engine.dispose()
+
+    # Simulate raw sqlite3 delete without PRAGMA foreign_keys=ON
+    raw = sqlite3.connect(db_path)
+    raw.execute("DELETE FROM knowledge_items WHERE id = ?", (item_id,))
+    raw.commit()
+    raw.close()
+
+    # Re-initializing the database should remove dangling join rows and prune the orphan tag
+    engine2 = create_db_engine(db_path)
+    init_database(engine2)
+    with Session(engine2) as session:
+        assert session.scalars(select(Tag)).all() == []
+    engine2.dispose()
+
+    verify = sqlite3.connect(db_path)
+    assert verify.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert verify.execute("SELECT COUNT(*) FROM knowledge_item_tags").fetchone()[0] == 0
+    verify.close()

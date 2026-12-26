@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, AskChatTurn, KnowledgeItem, ObsidianVault } from "../api/client";
 import { CollectionSidebar, NavSection } from "../components/CollectionSidebar";
 import { EvaluationsView } from "../components/EvaluationsView";
+import { FolderManagerModal } from "../components/FolderManagerModal";
 import { QuickCaptureBar } from "../components/QuickCaptureBar";
 import { FilterToolbar } from "../components/FilterToolbar";
 import { ItemsTableView } from "../components/ItemsTableView";
@@ -18,6 +19,11 @@ import { AskChatMessage, AskSearchPanel } from "../components/AskSearchPanel";
 
 const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
 const SIDEBAR_COLLAPSED_KEY = "lifeorg.sidebarCollapsed";
+export const HEALTH_ACTIVE_POLL_MS = 4000;
+
+export function getHealthRefetchInterval(queuedJobs?: number): number | false {
+  return (queuedJobs ?? 0) > 0 ? HEALTH_ACTIVE_POLL_MS : false;
+}
 
 function isMobileViewport() {
   return typeof window !== "undefined" && window.matchMedia(MOBILE_SIDEBAR_QUERY).matches;
@@ -55,10 +61,12 @@ export function WorkspacePage({
   const [sourceSearchQuery, setSourceSearchQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [platform, setPlatform] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [sourcePlatform, setSourcePlatform] = useState("");
   const [viewMode, setViewMode] = useState<"table" | "gallery">("table");
   const [selectedItem, setSelectedItem] = useState<KnowledgeItem | null>(null);
   const [focusedJobId, setFocusedJobId] = useState<string | null>(null);
+  const [showFolderManager, setShowFolderManager] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readInitialSidebarCollapsed);
   const [isMobile, setIsMobile] = useState(isMobileViewport);
 
@@ -90,8 +98,14 @@ export function WorkspacePage({
   const healthQuery = useQuery({
     queryKey: ["health"],
     queryFn: api.getHealth,
-    refetchInterval: 4000,
+    refetchInterval: (query) => getHealthRefetchInterval(query.state.data?.queued_jobs),
   });
+
+  const foldersQuery = useQuery({
+    queryKey: ["folders"],
+    queryFn: api.listFolders,
+  });
+  const folders = foldersQuery.data || [];
 
   const collectionsQuery = useQuery({
     queryKey: ["collections"],
@@ -100,18 +114,22 @@ export function WorkspacePage({
   const collections = collectionsQuery.data || [];
 
   const activeCollectionSlug = nav.kind === "collection" ? nav.slug : undefined;
+  const activeFolderSlug = nav.kind === "folder" ? nav.slug : undefined;
   const activeReviewStatus = nav.kind === "review" ? "needs_review" : undefined;
+  const effectiveFavoriteFilter = nav.kind === "favorites" || favoritesOnly ? true : undefined;
 
   const tagsQuery = useQuery({
-    queryKey: ["tags", activeCollectionSlug],
-    queryFn: () => api.listTags(activeCollectionSlug),
+    queryKey: ["tags", activeCollectionSlug, activeFolderSlug],
+    queryFn: () => api.listTags(activeCollectionSlug, activeFolderSlug),
   });
 
   const itemsQuery = useQuery({
     queryKey: [
       "items",
       activeCollectionSlug,
+      activeFolderSlug,
       activeReviewStatus,
+      effectiveFavoriteFilter,
       selectedTags,
       searchQuery,
       searchMode,
@@ -120,12 +138,19 @@ export function WorkspacePage({
     queryFn: () =>
       api.listItems({
         collection: activeCollectionSlug,
+        folder: activeFolderSlug,
         review_status: activeReviewStatus,
+        favorite: effectiveFavoriteFilter,
         tags: selectedTags,
         q: searchMode === "keyword" ? searchQuery || undefined : undefined,
         platform: platform || undefined,
       }),
-    enabled: nav.kind === "all" || nav.kind === "review" || nav.kind === "collection",
+    enabled:
+      nav.kind === "all" ||
+      nav.kind === "favorites" ||
+      nav.kind === "review" ||
+      nav.kind === "folder" ||
+      nav.kind === "collection",
   });
 
   const sourcesQuery = useQuery({
@@ -154,12 +179,22 @@ export function WorkspacePage({
 
   function refreshAll() {
     qc.invalidateQueries({ queryKey: ["health"] });
+    qc.invalidateQueries({ queryKey: ["folders"] });
     qc.invalidateQueries({ queryKey: ["collections"] });
     qc.invalidateQueries({ queryKey: ["items"] });
     qc.invalidateQueries({ queryKey: ["tags"] });
     qc.invalidateQueries({ queryKey: ["sources"] });
     qc.invalidateQueries({ queryKey: ["jobs"] });
     qc.invalidateQueries({ queryKey: ["vaults"] });
+  }
+
+  async function handleMoveCollectionToFolder(collectionId: string, folderId: string | null) {
+    try {
+      await api.updateCollection(collectionId, { folder_id: folderId });
+      refreshAll();
+    } catch {
+      // ignore transient error
+    }
   }
 
   async function handleAskSearch() {
@@ -225,6 +260,15 @@ export function WorkspacePage({
     }
   }
 
+  async function handleToggleFavorite(item: KnowledgeItem) {
+    const nextVal = !item.is_favorite;
+    const updated = await api.updateItem(item.id, { is_favorite: nextVal });
+    if (selectedItem?.id === item.id) {
+      setSelectedItem(updated);
+    }
+    qc.invalidateQueries({ queryKey: ["items"] });
+  }
+
   function handleInspectJob(jobId: string) {
     setFocusedJobId(jobId);
     setNav({ kind: "jobs" });
@@ -232,6 +276,11 @@ export function WorkspacePage({
 
   const activeCollection =
     nav.kind === "collection" ? collections.find((c) => c.slug === nav.slug) : null;
+  const activeFolder =
+    nav.kind === "folder" ? folders.find((f) => f.slug === nav.slug) : null;
+  const activeFolderCollections = activeFolder
+    ? collections.filter((c) => c.folder_id === activeFolder.id)
+    : [];
 
   return (
     <div className="relative flex h-screen overflow-hidden bg-slate-50 text-slate-900">
@@ -246,6 +295,7 @@ export function WorkspacePage({
       {isMobile && !sidebarCollapsed && <div className="w-14 shrink-0" aria-hidden />}
       <CollectionSidebar
         collections={collections}
+        folders={folders}
         queuedCount={healthQuery.data?.queued_jobs ?? 0}
         authRequired={authRequired}
         onLogout={onLogout}
@@ -253,9 +303,20 @@ export function WorkspacePage({
         collapsed={sidebarCollapsed}
         overlay={isMobile}
         onToggleCollapsed={toggleSidebar}
+        onMoveCollectionToFolder={handleMoveCollectionToFolder}
+        onManageFolders={() => setShowFolderManager(true)}
         onSelect={(next) => {
           setNav(next);
           setSelectedTags([]);
+          if (next.kind === "favorites") {
+            setFavoritesOnly(false);
+          }
+          if (next.kind === "collection") {
+            const targetCol = collections.find((c) => c.slug === next.slug);
+            if (targetCol?.default_view) {
+              setViewMode(targetCol.default_view);
+            }
+          }
           if (next.kind !== "jobs") setFocusedJobId(null);
           if (isMobile) setSidebarCollapsed(true);
         }}
@@ -263,21 +324,46 @@ export function WorkspacePage({
 
       <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto max-w-6xl space-y-5">
-          <QuickCaptureBar collections={collections} onCaptured={refreshAll} />
+          <QuickCaptureBar
+            collections={collections}
+            folders={folders}
+            onCaptured={refreshAll}
+          />
 
-          {(nav.kind === "all" || nav.kind === "review" || nav.kind === "collection") && (
+          {(nav.kind === "all" ||
+            nav.kind === "favorites" ||
+            nav.kind === "review" ||
+            nav.kind === "folder" ||
+            nav.kind === "collection") && (
             <>
               <div className="flex items-baseline justify-between">
                 <div>
                   <h1 className="text-2xl font-bold tracking-tight text-slate-900">
                     {nav.kind === "all"
                       ? "All Knowledge"
+                      : nav.kind === "favorites"
+                      ? "Favorites"
                       : nav.kind === "review"
                       ? "Needs Review Inbox"
+                      : nav.kind === "folder"
+                      ? `${activeFolder?.icon || "📁"} ${activeFolder?.name || nav.slug}`
                       : `${activeCollection?.icon || ""} ${activeCollection?.name || nav.slug}`}
                   </h1>
+                  {nav.kind === "review" && (
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Items flagged for missing/unverified links, ambiguous URLs, or missing recipe
+                      ingredients. Review each reason below and click Approve when resolved.
+                    </p>
+                  )}
                   {activeCollection?.description && (
                     <p className="mt-0.5 text-xs text-slate-500">{activeCollection.description}</p>
+                  )}
+                  {nav.kind === "folder" && (
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {activeFolderCollections.length > 0
+                        ? `Showing all items across: ${activeFolderCollections.map((c) => c.name).join(", ")}`
+                        : "No collections assigned to this folder yet."}
+                    </p>
                   )}
                 </div>
               </div>
@@ -292,6 +378,10 @@ export function WorkspacePage({
                 onToggleTag={toggleTag}
                 platform={platform}
                 onPlatformChange={setPlatform}
+                favoritesOnly={nav.kind === "favorites" ? true : favoritesOnly}
+                onToggleFavoritesOnly={
+                  nav.kind === "favorites" ? undefined : () => setFavoritesOnly((v) => !v)
+                }
                 viewMode={viewMode}
                 onViewModeChange={setViewMode}
                 total={itemsQuery.data?.total ?? 0}
@@ -317,11 +407,13 @@ export function WorkspacePage({
                 <ItemsTableView
                   items={itemsQuery.data?.items || []}
                   onSelect={setSelectedItem}
+                  onToggleFavorite={handleToggleFavorite}
                 />
               ) : (
                 <ItemsGalleryView
                   items={itemsQuery.data?.items || []}
                   onSelect={setSelectedItem}
+                  onToggleFavorite={handleToggleFavorite}
                 />
               )}
             </>
@@ -353,7 +445,11 @@ export function WorkspacePage({
           )}
 
           {nav.kind === "workflows" && (
-            <WorkflowsAndCategoriesSettings collections={collections} onChanged={refreshAll} />
+            <WorkflowsAndCategoriesSettings
+              collections={collections}
+              folders={folders}
+              onChanged={refreshAll}
+            />
           )}
 
           {nav.kind === "notion" && <NotionSyncSettings collections={collections} />}
@@ -367,8 +463,17 @@ export function WorkspacePage({
       <ItemDetailDrawer
         item={selectedItem}
         collections={collections}
+        folders={folders}
         onClose={() => setSelectedItem(null)}
         onUpdated={refreshAll}
+      />
+
+      <FolderManagerModal
+        open={showFolderManager}
+        folders={folders}
+        collections={collections}
+        onClose={() => setShowFolderManager(false)}
+        onChanged={refreshAll}
       />
     </div>
   );

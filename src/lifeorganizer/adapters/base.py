@@ -66,6 +66,7 @@ class FetchedComment(BaseModel):
     likes: int | None = None
     is_pinned: bool = False
     is_author_reply: bool = False
+    position: int | None = None
 
 
 class TranscriptSegment(BaseModel):

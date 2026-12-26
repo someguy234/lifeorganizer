@@ -82,6 +82,7 @@ def test_openapi_schema_has_typed_responses_tags_and_bearer_auth(tmp_path: Path)
     for expected_path in (
         "/api/v1/health",
         "/api/v1/ingest",
+        "/api/v1/ingest/content",
         "/api/v1/items",
         "/api/v1/collections",
         "/api/v1/workflows",
@@ -106,6 +107,11 @@ def test_openapi_schema_has_typed_responses_tags_and_bearer_auth(tmp_path: Path)
         "application/json"
     ]["schema"]
     assert ingest_post_schema == {"$ref": "#/components/schemas/IngestResponse"}
+
+    ingest_content_schema = paths["/api/v1/ingest/content"]["post"]["responses"]["202"]["content"][
+        "application/json"
+    ]["schema"]
+    assert ingest_content_schema == {"$ref": "#/components/schemas/IngestResponse"}
 
     ask_post_schema = paths["/api/v1/search/ask"]["post"]["responses"]["200"]["content"][
         "application/json"

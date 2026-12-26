@@ -10,9 +10,16 @@ import yaml
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from lifeorganizer.db.models import Collection, KnowledgeItem, ParsingWorkflow, Tag
+from lifeorganizer.db.models import (
+    Collection,
+    CollectionFolder,
+    KnowledgeItem,
+    ParsingWorkflow,
+    Tag,
+)
 from lifeorganizer.workflows.schemas import (
     CollectionYamlEntry,
+    FolderYamlEntry,
     ParsingWorkflowConfig,
     WorkflowsYamlBundle,
 )
@@ -163,12 +170,27 @@ class WorkflowService:
             session.scalars(select(ParsingWorkflow).order_by(ParsingWorkflow.slug)).all()
         )
         wf_slug_by_id = {w.id: w.slug for w in workflows}
+        folders = list(
+            session.scalars(
+                select(CollectionFolder).order_by(CollectionFolder.sort_order, CollectionFolder.slug)
+            ).all()
+        )
+        folder_slug_by_id = {f.id: f.slug for f in folders}
         collections = list(
             session.scalars(select(Collection).order_by(Collection.sort_order, Collection.slug)).all()
         )
         bundle = WorkflowsYamlBundle(
             version=1,
             workflows=[workflow_model_to_config(w) for w in workflows],
+            folders=[
+                FolderYamlEntry(
+                    slug=f.slug,
+                    name=f.name,
+                    icon=f.icon,
+                    sort_order=f.sort_order,
+                )
+                for f in folders
+            ],
             collections=[
                 CollectionYamlEntry(
                     slug=c.slug,
@@ -177,6 +199,7 @@ class WorkflowService:
                     description=c.description,
                     extraction_instructions=c.extraction_instructions,
                     workflow_slug=wf_slug_by_id.get(c.workflow_id) if c.workflow_id else None,
+                    folder_slug=folder_slug_by_id.get(c.folder_id) if c.folder_id else None,
                     source_resolution_mode=c.source_resolution_mode,  # type: ignore[arg-type]
                     default_view=c.default_view,  # type: ignore[arg-type]
                 )
@@ -241,12 +264,37 @@ class WorkflowService:
                     setattr(existing, k, v)
             workflows_upserted += 1
 
+        folder_by_slug: dict[str, CollectionFolder] = {
+            f.slug: f for f in session.scalars(select(CollectionFolder)).all()
+        }
+        for folder_cfg in bundle.folders:
+            existing_folder = folder_by_slug.get(folder_cfg.slug)
+            if existing_folder is None:
+                existing_folder = CollectionFolder(
+                    slug=folder_cfg.slug,
+                    name=folder_cfg.name,
+                    icon=folder_cfg.icon,
+                    sort_order=folder_cfg.sort_order,
+                )
+                session.add(existing_folder)
+                session.flush()
+                folder_by_slug[existing_folder.slug] = existing_folder
+            else:
+                existing_folder.name = folder_cfg.name
+                existing_folder.icon = folder_cfg.icon
+                existing_folder.sort_order = folder_cfg.sort_order
+
         collections_updated = 0
         for col_cfg in bundle.collections:
             col = session.scalar(select(Collection).where(Collection.slug == col_cfg.slug))
             wf_id = (
                 wf_by_slug[col_cfg.workflow_slug].id
                 if col_cfg.workflow_slug and col_cfg.workflow_slug in wf_by_slug
+                else None
+            )
+            folder_id = (
+                folder_by_slug[col_cfg.folder_slug].id
+                if col_cfg.folder_slug and col_cfg.folder_slug in folder_by_slug
                 else None
             )
             if col is None:
@@ -257,6 +305,7 @@ class WorkflowService:
                     description=col_cfg.description,
                     extraction_instructions=col_cfg.extraction_instructions,
                     workflow_id=wf_id,
+                    folder_id=folder_id,
                     source_resolution_mode=col_cfg.source_resolution_mode,
                     default_view=col_cfg.default_view,
                 )
@@ -268,6 +317,8 @@ class WorkflowService:
                 col.extraction_instructions = col_cfg.extraction_instructions
                 if wf_id is not None:
                     col.workflow_id = wf_id
+                if col_cfg.folder_slug is not None or bundle.folders:
+                    col.folder_id = folder_id
                 col.source_resolution_mode = col_cfg.source_resolution_mode
                 col.default_view = col_cfg.default_view
             collections_updated += 1

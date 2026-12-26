@@ -20,6 +20,7 @@ from lifeorganizer.extraction.base import (
 )
 from lifeorganizer.extraction.cli_agent_extractor import CliAgentExtractorBackend
 from lifeorganizer.extraction.pydantic_ai_agent import PydanticAIExtractorAgent
+from lifeorganizer.resolution.http_safe import SsrfSafeHttpClient
 from lifeorganizer.workflows.schemas import ParsingWorkflowConfig
 
 
@@ -38,7 +39,6 @@ def test_api_health_and_seeded_collections_contract(client):
         "tech-utilities",
         "politics",
         "magic-tricks",
-        "woodworking",
         "conceptual-interesting",
     }.issubset(slugs)
 
@@ -134,7 +134,7 @@ def test_youtube_canonicalize_and_bluesky_adapter_contract():
 
 
 def test_web_adapter_github_readme_contract():
-    web = WebAdapter()
+    web = WebAdapter(http_client=SsrfSafeHttpClient(resolve_dns=False))
 
     async def run():
         with respx.mock(assert_all_called=False) as mock:

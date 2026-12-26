@@ -73,8 +73,10 @@ workflows:
     allow_multi_item_split: true
     two_pass_extract: false
     system_prompt_addendum: >
-      Summarize the technique, trick, or build clearly. Put tools, materials, wood species, or steps
-      into details_markdown. Keep the original video URL and do not invent repository links.
+      Summarize the technique, trick, or DIY build clearly. Put tools, materials, wood species, or
+      steps into details_markdown. Leave resolved_source_url null (resolution_confidence="none")
+      when the post/video itself is the only source — only set it for a distinct explicitly linked
+      plans/guide page, and never invent repository links.
     focus_fields:
       - title
       - summary_what
@@ -112,6 +114,82 @@ workflows:
       - source_url
       - tags
     source_resolution_mode: code_repo
+    search_providers:
+      - web
+    auto_approve_threshold: never
+    auto_sync_notion: false
+
+  - slug: recipe-extraction
+    name: Recipe & Ingredient Extraction
+    description: Extracts structured recipes, separated ingredient amounts/units/items, step-by-step instructions, and macros from videos, comments, and food blogs.
+    is_default: false
+    fetch_comments: true
+    max_comments: 30
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 10
+    max_tool_calls: 15
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: >
+      Extract each distinct recipe as a KnowledgeItem with item_type="recipe" and populate the
+      structured `recipe` object thoroughly. Always inspect the caption/description first, then
+      pinned, author, and the first 1-3 comments (creators frequently post the ingredient list
+      in the first comment), then the video transcript. If a caption or comment links directly
+      to a full recipe page, call fetch_url to retrieve exact measurements. Keep ingredient
+      `amount` (numeric float when parseable), `unit`, `item` (canonical ingredient name ONLY),
+      `preparation`, and `aisle` strictly separate whenever possible. Estimate per-serving macros
+      (`nutrition`) from the ingredients and servings when not explicitly stated, and ALWAYS set
+      `nutrition.estimated = true` for estimates (or `false` only when explicitly stated in the
+      source). Only set `resolved_source_url` to a direct recipe webpage URL (never a creator's
+      generic homepage, Linktree, or social media post URL).
+    focus_fields:
+      - title
+      - summary_what
+      - summary_good_for
+      - recipe
+      - details_markdown
+      - tags
+    source_resolution_mode: explicit_only
+    search_providers:
+      - web
+    auto_approve_threshold: never
+    auto_sync_notion: false
+
+  - slug: cocktail-extraction
+    name: Cocktail & Drink Extraction
+    description: Extracts structured cocktail, mocktail, and drink recipes with fluid bar measurements, glassware, ice, method, garnish, and specs.
+    is_default: false
+    fetch_comments: true
+    max_comments: 30
+    transcribe_audio: auto
+    extractor_backend: default
+    model_override: null
+    max_agent_turns: 10
+    max_tool_calls: 15
+    allow_multi_item_split: true
+    two_pass_extract: false
+    system_prompt_addendum: >
+      Extract each distinct cocktail, mocktail, syrup, infusion, or specialty drink as a
+      KnowledgeItem with item_type="cocktail", collection_slug="cocktails", and populate the
+      structured `recipe` object with `is_cocktail: true`. Check caption/description first, then
+      pinned, author, and the first 1-3 comments (bartenders often put exact specs in the first
+      comment or caption), then the video transcript. Default servings to 1 with
+      servings_unit="cocktail" (or "drink") unless it is a punch/batch. Keep ingredient `amount`,
+      `unit` (use bar units like `oz`, `ml`, `cl`, `barspoon`, `dash`, `drop`, `part`, or null),
+      `item` (spirit/liqueur/mixer name ONLY), `preparation`, and `aisle` (`spirits_bar` for
+      spirits/liqueurs/bitters/vermouth/syrups) strictly separate. Populate `base_spirit`,
+      `method` (Shaken, Stirred, Built, Whip shaken, Muddled, Blended), `glassware`, `ice`,
+      `garnish`, and estimated `abv_percent` + `nutrition` (with `estimated: true` when estimated).
+    focus_fields:
+      - title
+      - summary_what
+      - summary_good_for
+      - recipe
+      - details_markdown
+      - tags
+    source_resolution_mode: explicit_only
     search_providers:
       - web
     auto_approve_threshold: never

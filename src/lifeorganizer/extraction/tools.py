@@ -13,6 +13,7 @@ from lifeorganizer.extraction.base import (
     CollectionSpec,
     NormalizedSourceContext,
 )
+from lifeorganizer.recipes import extract_schema_org_recipe
 from lifeorganizer.resolution.http_safe import SsrfBlockedError, SsrfSafeHttpClient
 from lifeorganizer.resolution.search import SearchClient
 
@@ -141,27 +142,52 @@ def read_source_text(
 def read_comments(
     ctx: RunContext[AgentToolDeps], filter: str = "pinned_or_top", limit: int = 20
 ) -> str:
-    """Read comments from the post/video (filter: pinned_or_top | author | all)."""
+    """Read comments from the post/video (filter: pinned_or_top | first | author | all). Preserves full recipe/ingredient text up to 4000 chars per comment."""
     t0 = time.perf_counter()
     comments = ctx.deps.source.comments
     if filter == "author":
         chosen = [c for c in comments if c.is_author_reply or c.is_pinned]
+    elif filter == "first":
+        chosen = sorted(
+            comments,
+            key=lambda c: (
+                c.position if c.position is not None else 9999,
+                not c.is_pinned,
+                not c.is_author_reply,
+            ),
+        )
     elif filter == "pinned_or_top":
         chosen = sorted(
-            comments, key=lambda c: (not c.is_pinned, not c.is_author_reply, -(c.likes or 0))
+            comments,
+            key=lambda c: (
+                not c.is_pinned,
+                not c.is_author_reply,
+                not (c.position is not None and c.position < 3),
+                -(c.likes or 0),
+                c.position if c.position is not None else 9999,
+            ),
         )
     else:
         chosen = list(comments)
     chosen = chosen[: min(max(limit, 1), 50)]
-    out = (
-        "\n".join(
-            f"- [{'PINNED ' if c.is_pinned else ''}{'AUTHOR ' if c.is_author_reply else ''}"
-            f"{c.author or 'anon'} | likes={c.likes or 0}]: {c.text[:400]}"
-            for c in chosen
-        )
-        or "(no comments available)"
-    )
-    ctx.deps.record("read_comments", f"filter={filter}, limit={limit}", f"{len(chosen)} comments", t0)
+    lines: list[str] = []
+    total_chars = 0
+    for c in chosen:
+        badges = []
+        if c.is_pinned:
+            badges.append("PINNED")
+        if c.is_author_reply:
+            badges.append("AUTHOR")
+        if c.position is not None and c.position < 3:
+            badges.append(f"FIRST#{c.position + 1}")
+        prefix = (" ".join(badges) + " ") if badges else ""
+        entry = f"- [{prefix}{c.author or 'anon'} | likes={c.likes or 0}]: {c.text[:4000]}"
+        if total_chars + len(entry) > 16000 and lines:
+            break
+        lines.append(entry)
+        total_chars += len(entry)
+    out = "\n".join(lines) or "(no comments available)"
+    ctx.deps.record("read_comments", f"filter={filter}, limit={limit}", f"{len(lines)} comments", t0)
     return out
 
 
@@ -210,6 +236,38 @@ async def fetch_url(ctx: RunContext[AgentToolDeps], url: str) -> str:
         return f"HTTP {resp.status_code} at {final_url}"
 
     text_body = resp.text
+    schema_recipe = extract_schema_org_recipe(text_body, final_url)
+    if schema_recipe is not None:
+        r_parts: list[str] = []
+        if schema_recipe.get("name"):
+            r_parts.append(f"Recipe: {schema_recipe['name']}")
+        if schema_recipe.get("recipe_yield"):
+            r_parts.append(f"Yield: {schema_recipe['recipe_yield']}")
+        if schema_recipe.get("prep_time_minutes") or schema_recipe.get("cook_time_minutes") or schema_recipe.get("total_time_minutes"):
+            r_parts.append(
+                f"Times: prep={schema_recipe.get('prep_time_minutes')}m "
+                f"cook={schema_recipe.get('cook_time_minutes')}m "
+                f"total={schema_recipe.get('total_time_minutes')}m"
+            )
+        if schema_recipe.get("ingredients"):
+            r_parts.append(
+                "Ingredients:\n" + "\n".join(f"- {i}" for i in schema_recipe["ingredients"])
+            )
+        if schema_recipe.get("instructions"):
+            r_parts.append(
+                "Instructions:\n"
+                + "\n".join(
+                    f"{idx}. {s}" for idx, s in enumerate(schema_recipe["instructions"], start=1)
+                )
+            )
+        if schema_recipe.get("nutrition"):
+            r_parts.append(
+                "Nutrition: " + ", ".join(f"{k}={v}" for k, v in schema_recipe["nutrition"].items())
+            )
+        snippet = "\n\n".join(r_parts)[:8000]
+        ctx.deps.record("fetch_url", f"url={url!r}", f"HTTP {resp.status_code} (schema.org Recipe)", t0)
+        return f"Final URL: {final_url}\nHTTP {resp.status_code}\n\n{snippet}"
+
     try:
         import trafilatura
 

@@ -14,6 +14,83 @@ export interface CandidateUrl {
   score: number;
 }
 
+export type IngredientAisle =
+  | "produce"
+  | "meat_seafood"
+  | "dairy_eggs"
+  | "pantry"
+  | "spices"
+  | "bakery"
+  | "frozen"
+  | "beverages"
+  | "condiments"
+  | "spirits_bar"
+  | "other";
+
+export type IngredientSource =
+  | "caption"
+  | "comment"
+  | "transcript"
+  | "linked_url"
+  | "mixed"
+  | "manual";
+
+export interface RecipeIngredient {
+  group?: string | null;
+  amount?: number | null;
+  amount_max?: number | null;
+  amount_text?: string | null;
+  unit?: string | null;
+  item: string;
+  preparation?: string | null;
+  optional?: boolean;
+  aisle?: IngredientAisle;
+  original_text?: string | null;
+}
+
+export interface RecipeStep {
+  step: number;
+  group?: string | null;
+  text: string;
+  timer_minutes?: number | null;
+  timestamp_sec?: number | null;
+}
+
+export interface RecipeNutrition {
+  calories?: number | null;
+  protein_g?: number | null;
+  carbs_g?: number | null;
+  fat_g?: number | null;
+  fiber_g?: number | null;
+  sugar_g?: number | null;
+  sodium_mg?: number | null;
+  per_serving?: boolean;
+  estimated?: boolean;
+}
+
+export interface RecipeData {
+  is_cocktail?: boolean;
+  servings?: number | null;
+  servings_unit?: string | null;
+  prep_time_minutes?: number | null;
+  cook_time_minutes?: number | null;
+  total_time_minutes?: number | null;
+  cuisine?: string | null;
+  course?: string | null;
+  difficulty?: "easy" | "medium" | "hard" | null;
+  base_spirit?: string | null;
+  glassware?: string | null;
+  ice?: string | null;
+  method?: string | null;
+  garnish?: string | null;
+  abv_percent?: number | null;
+  ingredient_source?: IngredientSource | null;
+  ingredients: RecipeIngredient[];
+  instructions: RecipeStep[];
+  nutrition?: RecipeNutrition | null;
+  notes?: string[];
+}
+
 export interface KnowledgeItem {
   id: string;
   source_post_id: string;
@@ -26,6 +103,7 @@ export interface KnowledgeItem {
   summary_good_for: string;
   themes: string[];
   details_markdown?: string | null;
+  recipe?: RecipeData | null;
   source_url?: string | null;
   source_url_confidence: "verified" | "likely" | "ambiguous" | "none";
   candidate_urls: CandidateUrl[];
@@ -36,6 +114,8 @@ export interface KnowledgeItem {
   thumbnail_url?: string | null;
   provenance_timestamp_sec?: number | null;
   review_status: "pending_review" | "needs_review" | "approved" | "archived";
+  review_reason?: string | null;
+  is_favorite?: boolean;
   user_notes?: string | null;
   tags: Tag[];
   notion_sync_status?: string | null;
@@ -48,6 +128,16 @@ export interface KnowledgeItem {
   source_caption?: string | null;
 }
 
+export interface CollectionFolder {
+  id: string;
+  slug: string;
+  name: string;
+  icon?: string | null;
+  sort_order: number;
+  collection_count: number;
+  item_count: number;
+}
+
 export interface Collection {
   id: string;
   slug: string;
@@ -57,11 +147,14 @@ export interface Collection {
   extraction_instructions?: string | null;
   workflow_id?: string | null;
   workflow_slug?: string | null;
+  folder_id?: string | null;
+  folder_slug?: string | null;
   source_resolution_mode?: "code_repo" | "explicit_only" | "none" | null;
   effective_resolution_mode: "code_repo" | "explicit_only" | "none";
   auto_created: boolean;
   is_builtin: boolean;
   default_view: "table" | "gallery";
+  sort_order?: number;
   item_count: number;
   notion_bound: boolean;
 }
@@ -275,6 +368,7 @@ export class AuthError extends Error {
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
     credentials: "include",
     headers: {
       ...(init?.body instanceof FormData || typeof init?.body === "string" && path.includes("/workflows/import")
@@ -282,7 +376,6 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
         : { "Content-Type": "application/json" }),
       ...(init?.headers || {}),
     },
-    ...init,
   });
   if (res.status === 401) {
     if (path !== "/auth/login") {
@@ -336,6 +429,25 @@ export const api = {
     );
   },
 
+  listFolders: () => apiFetch<CollectionFolder[]>("/folders"),
+  createFolder: (body: {
+    name: string;
+    slug?: string;
+    icon?: string | null;
+    sort_order?: number;
+    collection_ids?: string[];
+  }) => apiFetch<CollectionFolder>("/folders", { method: "POST", body: JSON.stringify(body) }),
+  updateFolder: (
+    id: string,
+    body: {
+      name?: string;
+      icon?: string | null;
+      sort_order?: number;
+      collection_ids?: string[];
+    }
+  ) => apiFetch<CollectionFolder>(`/folders/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteFolder: (id: string) => apiFetch<void>(`/folders/${id}`, { method: "DELETE" }),
+
   listCollections: () => apiFetch<Collection[]>("/collections"),
   createCollection: (body: Partial<Collection> & { name: string }) =>
     apiFetch<Collection>("/collections", { method: "POST", body: JSON.stringify(body) }),
@@ -358,25 +470,34 @@ export const api = {
       body: JSON.stringify({}),
     }),
 
-  listTags: (collection?: string) =>
-    apiFetch<Tag[]>(`/tags${collection ? `?collection=${encodeURIComponent(collection)}` : ""}`),
+  listTags: (collection?: string, folder?: string) => {
+    const sp = new URLSearchParams();
+    if (collection) sp.set("collection", collection);
+    if (folder) sp.set("folder", folder);
+    const qs = sp.toString();
+    return apiFetch<Tag[]>(`/tags${qs ? `?${qs}` : ""}`);
+  },
 
   listItems: (params: {
     collection?: string;
+    folder?: string;
     tags?: string[];
     theme?: string;
     q?: string;
     platform?: string;
     review_status?: string;
+    favorite?: boolean;
     sort?: string;
   }) => {
     const sp = new URLSearchParams();
     if (params.collection) sp.set("collection", params.collection);
+    if (params.folder) sp.set("folder", params.folder);
     if (params.tags?.length) sp.set("tags", params.tags.join(","));
     if (params.theme) sp.set("theme", params.theme);
     if (params.q) sp.set("q", params.q);
     if (params.platform) sp.set("platform", params.platform);
     if (params.review_status) sp.set("review_status", params.review_status);
+    if (params.favorite !== undefined) sp.set("favorite", String(params.favorite));
     if (params.sort) sp.set("sort", params.sort);
     const qs = sp.toString();
     return apiFetch<{ items: KnowledgeItem[]; total: number }>(`/items${qs ? `?${qs}` : ""}`);

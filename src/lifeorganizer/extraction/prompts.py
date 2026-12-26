@@ -58,7 +58,9 @@ def build_system_prompt(
         + "\n".join(col_lines)
         + f"\n\nCategory Rules:\n- {auto_cat_rule}\n- {split_rule}\n"
         "- For Politics / commentary / conceptual items: extract a clear `topic`, neutral `summary_what` "
-        "(what it is talking about), `summary_good_for` (key takeaway or main argument), and 2-5 `themes`.\n"
+        "(what it is talking about), `summary_good_for` (key takeaway or main argument), and 2-5 `themes`. "
+        "Leave `resolved_source_url` as `null` (`resolution_confidence: \"none\"`) unless a distinct "
+        "primary report, bill, or article URL is explicitly cited.\n"
         "- For Coding / Tech Utilities: extract `summary_what` (what it does), `summary_good_for` "
         "(what it is good for), and use `search_github_repos` (with SHORT 1-3 word queries like just the "
         "project name, e.g. `TokenEconomizer`, or `org:microsoft TokenEconomizer`), `web_search`, and "
@@ -71,8 +73,35 @@ def build_system_prompt(
         "set `resolved_source_url` to null and `resolution_confidence` to `none`. Set "
         "`resolution_confidence` accurately (`verified`, `likely`, `ambiguous`, or `none`) and supply "
         "`candidate_urls` when uncertain.\n"
-        "- For Magic Tricks / Woodworking / Tutorials: capture steps, techniques, tools, or materials in "
-        "`details_markdown`; do NOT invent fake repository URLs.\n"
+        "- For DIY Projects / Woodworking / Magic Tricks / Tutorials / How-Tos: capture steps, "
+        "techniques, tools, or materials in `details_markdown`. Leave `resolved_source_url` as "
+        "`null` (`resolution_confidence: \"none\"`) whenever the post/video itself is the source "
+        "(the original post link is already stored separately); only set `resolved_source_url` if "
+        "there is a distinct external plans/guide/product page explicitly linked, and NEVER invent "
+        "fake repository URLs.\n"
+        "- For Food Recipes (`collection_slug=\"recipes\"`, `item_type=\"recipe\"`) and Cocktails / "
+        "Drinks (`collection_slug=\"cocktails\"`, `item_type=\"cocktail\"`): ALWAYS populate the "
+        "structured `recipe` object. Route cocktails, mocktails, syrups, infusions, and bar drinks "
+        "to `cocktails` (`item_type=\"cocktail\"`, `recipe.is_cocktail = true`, default 1 cocktail, "
+        "with `base_spirit`, `method`, `glassware`, `ice`, `garnish`, and estimated `abv_percent`), "
+        "and food/baking recipes to `recipes` (`item_type=\"recipe\"`, `recipe.is_cocktail = false`). "
+        "Check the caption/description first, then pinned, author, and the FIRST 1-3 comments "
+        "(creators frequently put the full ingredient list or cocktail specs in the first comment — "
+        "call `read_comments` if needed), then the video transcript. If a caption or comment links "
+        "directly to a full recipe webpage, call `fetch_url` to retrieve exact measurements. In "
+        "`recipe.ingredients`, keep `amount` (numeric float, e.g. `1.5`), `amount_max` (for ranges), "
+        "`amount_text` (for non-numeric like `'to taste'` or `'rinse'`), `unit` (e.g. `'tbsp'`, "
+        "`'cup'`, `'g'`, `'oz'`, `'ml'`, `'cl'`, `'barspoon'`, `'dash'`, or null for countable items), "
+        "`item` (canonical ingredient name ONLY, separate from amount/unit/prep), `preparation` "
+        "(e.g. `'finely diced'`, `'freshly squeezed'`), and `aisle` (`spirits_bar` for spirits, "
+        "liqueurs, bitters, vermouth, bar syrups) strictly separate whenever possible. Populate "
+        "numbered `recipe.instructions` (with `timer_minutes` and `timestamp_sec` when known). "
+        "Estimate per-serving macros in `recipe.nutrition` from the ingredients and servings when not "
+        "stated in the source, and ALWAYS set `nutrition.estimated = true` for estimates (`false` "
+        "only if explicitly stated in the source). Only set `resolved_source_url` to a direct "
+        "external recipe webpage URL — NEVER to a social post, Linktree, or generic blog homepage; "
+        "leaving `resolved_source_url` as `null` is expected whenever the original post or video "
+        "itself is the source.\n"
         "- Reuse existing sub-tags where appropriate (call `search_existing_tags` if unsure). "
         f"Sample existing tags: {tags_preview}\n"
         "- If the transcript or source body text is truncated in the initial prompt, use "
@@ -139,14 +168,29 @@ def build_user_prompt(
     if source.comments:
         pinned_or_top = sorted(
             source.comments,
-            key=lambda c: (not c.is_pinned, not c.is_author_reply, -(c.likes or 0)),
+            key=lambda c: (
+                not c.is_pinned,
+                not c.is_author_reply,
+                not (c.position is not None and c.position < 3),
+                -(c.likes or 0),
+                c.position if c.position is not None else 9999,
+            ),
         )[:15]
-        comment_lines = [
-            f"- [{'PINNED ' if c.is_pinned else ''}{'AUTHOR ' if c.is_author_reply else ''}{c.author or 'anon'}]: {c.text[:400]}"
-            for c in pinned_or_top
-        ]
+        comment_lines: list[str] = []
+        for c in pinned_or_top:
+            is_priority = c.is_pinned or c.is_author_reply or (c.position is not None and c.position < 3)
+            char_limit = 4000 if is_priority else 800
+            badges = []
+            if c.is_pinned:
+                badges.append("PINNED")
+            if c.is_author_reply:
+                badges.append("AUTHOR")
+            if c.position is not None and c.position < 3:
+                badges.append(f"FIRST#{c.position + 1}")
+            prefix = (" ".join(badges) + " ") if badges else ""
+            comment_lines.append(f"- [{prefix}{c.author or 'anon'}]: {c.text[:char_limit]}")
         parts.append(
-            f"Top/Pinned Comments ({len(comment_lines)} of {len(source.comments)} shown; use read_comments for more):\n"
+            f"Top/Pinned/First Comments ({len(comment_lines)} of {len(source.comments)} shown; use read_comments for more):\n"
             + "\n".join(comment_lines)
         )
 

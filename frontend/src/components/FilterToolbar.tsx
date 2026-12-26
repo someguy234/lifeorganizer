@@ -1,4 +1,4 @@
-import { LayoutGrid, Search, Sparkles, Table2 } from "lucide-react";
+import { LayoutGrid, Search, Sparkles, Star, Table2 } from "lucide-react";
 import { Tag, TAG_COLOR_CLASSES } from "../api/client";
 
 interface Props {
@@ -11,6 +11,8 @@ interface Props {
   onToggleTag: (slug: string) => void;
   platform: string;
   onPlatformChange: (p: string) => void;
+  favoritesOnly?: boolean;
+  onToggleFavoritesOnly?: () => void;
   viewMode: "table" | "gallery";
   onViewModeChange: (v: "table" | "gallery") => void;
   total: number;
@@ -26,6 +28,8 @@ export function FilterToolbar({
   onToggleTag,
   platform,
   onPlatformChange,
+  favoritesOnly = false,
+  onToggleFavoritesOnly,
   viewMode,
   onViewModeChange,
   total,
@@ -88,6 +92,26 @@ export function FilterToolbar({
               className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs focus:border-slate-400 focus:outline-none"
             />
           </div>
+          )}
+
+          {onToggleFavoritesOnly && (
+            <button
+              type="button"
+              onClick={onToggleFavoritesOnly}
+              aria-pressed={favoritesOnly}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                favoritesOnly
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <Star
+                className={`h-3.5 w-3.5 ${
+                  favoritesOnly ? "fill-amber-400 text-amber-500" : "text-slate-400"
+                }`}
+              />
+              Favorites
+            </button>
           )}
 
           <select

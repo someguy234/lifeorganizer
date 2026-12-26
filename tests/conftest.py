@@ -14,9 +14,12 @@ from lifeorganizer.db.seed import init_database
 @pytest.fixture()
 def settings(tmp_path: Path) -> Settings:
     return Settings(
+        _env_file=None,
         LIFEORG_DB_PATH=tmp_path / "lifeorganizer.db",
         LIFEORG_CACHE_DIR=tmp_path / "cache",
         LIFEORG_VAULTS_DIR=tmp_path / "vaults",
+        LIFEORG_API_TOKEN=None,
+        LIFEORG_BACKUP_ENABLED=False,
         LIFEORG_AUTO_CREATE_CATEGORIES="enabled",
         NOTION_API_KEY="secret_test_token",
     )

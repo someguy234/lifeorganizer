@@ -21,9 +21,12 @@ def test_spa_serves_webmanifest_with_manifest_mime(tmp_path: Path) -> None:
     (icons / "icon-192.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
     settings = Settings(
+        _env_file=None,
         LIFEORG_DB_PATH=tmp_path / "lifeorganizer.db",
         LIFEORG_CACHE_DIR=tmp_path / "cache",
         LIFEORG_VAULTS_DIR=tmp_path / "vaults",
+        LIFEORG_API_TOKEN=None,
+        LIFEORG_BACKUP_ENABLED=False,
     )
     app = create_app(settings=settings, start_worker=False, frontend_dist_dir=dist)
     with TestClient(app) as client:

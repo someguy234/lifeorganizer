@@ -15,6 +15,7 @@ from lifeorganizer.adapters.base import (
     FetchError,
     Platform,
 )
+from lifeorganizer.recipes import extract_schema_org_recipe
 from lifeorganizer.resolution.http_safe import SsrfBlockedError, SsrfSafeHttpClient, clean_url
 
 _GITHUB_REPO_PATH_RE = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
@@ -118,6 +119,57 @@ class WebAdapter:
             raise FetchError("rate_limited", f"URL rate-limited: {canonical_url}")
 
         html_body = resp.text
+        final_url = clean_url(str(resp.url))
+
+        # Fast-path: structured schema.org/Recipe JSON-LD on food blogs & recipe sites
+        schema_recipe = extract_schema_org_recipe(html_body, str(resp.url))
+        if schema_recipe is not None:
+            parts: list[str] = []
+            if schema_recipe.get("name"):
+                parts.append(f"Recipe: {schema_recipe['name']}")
+            if schema_recipe.get("description"):
+                parts.append(f"Description: {schema_recipe['description']}")
+            meta_line = []
+            if schema_recipe.get("recipe_yield"):
+                meta_line.append(f"Yield: {schema_recipe['recipe_yield']}")
+            if schema_recipe.get("prep_time_minutes"):
+                meta_line.append(f"Prep: {schema_recipe['prep_time_minutes']} min")
+            if schema_recipe.get("cook_time_minutes"):
+                meta_line.append(f"Cook: {schema_recipe['cook_time_minutes']} min")
+            if schema_recipe.get("total_time_minutes"):
+                meta_line.append(f"Total: {schema_recipe['total_time_minutes']} min")
+            if schema_recipe.get("cuisine"):
+                meta_line.append(f"Cuisine: {schema_recipe['cuisine']}")
+            if schema_recipe.get("category"):
+                meta_line.append(f"Course/Category: {schema_recipe['category']}")
+            if meta_line:
+                parts.append(" | ".join(meta_line))
+            if schema_recipe.get("ingredients"):
+                parts.append(
+                    "Ingredients:\n" + "\n".join(f"- {ing}" for ing in schema_recipe["ingredients"])
+                )
+            if schema_recipe.get("instructions"):
+                parts.append(
+                    "Instructions:\n"
+                    + "\n".join(
+                        f"{i}. {step}" for i, step in enumerate(schema_recipe["instructions"], start=1)
+                    )
+                )
+            if schema_recipe.get("nutrition"):
+                nutr_bits = [f"{k}: {v}" for k, v in schema_recipe["nutrition"].items()]
+                parts.append("Nutrition (explicit from source): " + ", ".join(nutr_bits))
+            recipe_text = "\n\n".join(parts).strip()
+            return FetchedSourcePayload(
+                canonical_url=final_url,
+                platform=self.platform,
+                author_name=schema_recipe.get("author"),
+                title=schema_recipe.get("name") or final_url,
+                caption_text=recipe_text[:18000] or None,
+                thumbnail_url=schema_recipe.get("image"),
+                explicit_urls=[final_url],
+                source_method="schema_org_recipe",
+            )
+
         title = None
         extracted = ""
         try:
@@ -137,7 +189,7 @@ class WebAdapter:
 
         body_text = extracted or re.sub(r"<[^>]+>", " ", html_body)[:8000]
         return FetchedSourcePayload(
-            canonical_url=clean_url(str(resp.url)),
+            canonical_url=final_url,
             platform=self.platform,
             title=title or canonical_url,
             caption_text=body_text.strip()[:15000] or None,

@@ -1,9 +1,11 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, useMemo, useState } from "react";
 import { Plus, Sparkles, ChevronDown, ChevronUp, Link2, Mail } from "lucide-react";
-import { api, Collection } from "../api/client";
+import { api, Collection, CollectionFolder } from "../api/client";
+import { renderGroupedCollectionOptions } from "../utils/collectionGrouping";
 
 interface Props {
   collections: Collection[];
+  folders?: CollectionFolder[];
   onCaptured: () => void;
 }
 
@@ -90,7 +92,7 @@ export function extractUrlsFromInput(raw: string): string[] {
   return found;
 }
 
-export function QuickCaptureBar({ collections, onCaptured }: Props) {
+export function QuickCaptureBar({ collections, folders = [], onCaptured }: Props) {
   const [mode, setMode] = useState<CaptureMode>("url");
   const [rawInput, setRawInput] = useState("");
   const [contentBody, setContentBody] = useState("");
@@ -385,12 +387,7 @@ export function QuickCaptureBar({ collections, onCaptured }: Props) {
             className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
           >
             <option value="">Auto-categorize (AI decides)</option>
-            {collections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.icon ? `${c.icon} ` : ""}
-                {c.name}
-              </option>
-            ))}
+            {renderGroupedCollectionOptions(collections, folders)}
           </select>
           <select
             value={backend}

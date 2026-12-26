@@ -22,7 +22,8 @@ from lifeorganizer.api.schemas import (
     JobListResponse,
     SourceListResponse,
 )
-from lifeorganizer.db.models import FeedSource, IngestionJob, KnowledgeItem, SourcePost
+from lifeorganizer.db.models import Collection, FeedSource, IngestionJob, KnowledgeItem, SourcePost
+from lifeorganizer.pipeline.content import ContentSourceType, ContentType
 from lifeorganizer.sync.feeds import parse_bookmark_export
 
 router = APIRouter(prefix="/api/v1", tags=["ingest"], dependencies=[Depends(require_api_auth)])
@@ -152,14 +153,14 @@ def _serialize_job(
     "/ingest",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=IngestResponse,
-    summary="Ingest a single URL",
+    summary="Ingest a URL or raw content",
 )
 def ingest_url(
     body: IngestRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
-    """Canonicalize, deduplicate, and enqueue a URL for content fetching and AI extraction."""
+    """Canonicalize, deduplicate, and enqueue a URL or direct content for AI extraction."""
     queue = request.app.state.queue
     col_id = _resolve_suggested_collection(db, body.suggested_collection_id)
     has_url = bool(body.url and body.url.strip())
@@ -214,12 +215,18 @@ def ingest_url(
     }
 
 
-@router.post("/ingest/content", status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/ingest/content",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=IngestResponse,
+    summary="Ingest raw text or email content",
+)
 def ingest_content(
     body: IngestContentRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Ingest direct content (email, newsletter, note, or text) without fetching a remote URL."""
     queue = request.app.state.queue
     col_id = _resolve_suggested_collection(db, body.suggested_collection_id)
     try:

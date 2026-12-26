@@ -1,7 +1,11 @@
+import { DragEvent, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
+  FolderPlus,
   Layers,
   Link2,
   LogOut,
@@ -11,14 +15,39 @@ import {
   Rss,
   Settings,
   Share2,
+  Star,
   Library,
 } from "lucide-react";
-import { Collection } from "../api/client";
+import { Collection, CollectionFolder } from "../api/client";
+import { groupCollectionsByFolder } from "../utils/collectionGrouping";
+
+const EXPANDED_FOLDERS_KEY = "lifeorg.expandedFolders";
+
+function readExpandedFolders(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_FOLDERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeExpandedFolders(next: Record<string, boolean>) {
+  try {
+    localStorage.setItem(EXPANDED_FOLDERS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota / private mode
+  }
+}
 
 export type NavSection =
   | { kind: "all" }
+  | { kind: "favorites" }
   | { kind: "review" }
   | { kind: "sources" }
+  | { kind: "folder"; slug: string }
   | { kind: "collection"; slug: string }
   | { kind: "jobs" }
   | { kind: "evaluations" }
@@ -29,9 +58,12 @@ export type NavSection =
 
 interface Props {
   collections: Collection[];
+  folders?: CollectionFolder[];
   queuedCount: number;
   active: NavSection;
   onSelect: (nav: NavSection) => void;
+  onMoveCollectionToFolder?: (collectionId: string, folderId: string | null) => void;
+  onManageFolders?: () => void;
   authRequired?: boolean;
   onLogout?: () => void;
   collapsed?: boolean;
@@ -41,18 +73,92 @@ interface Props {
 
 export function CollectionSidebar({
   collections,
+  folders = [],
   queuedCount,
   active,
   onSelect,
+  onMoveCollectionToFolder,
+  onManageFolders,
   authRequired = false,
   onLogout,
   collapsed = false,
   overlay = false,
   onToggleCollapsed,
 }: Props) {
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(
+    readExpandedFolders
+  );
+  const [draggingColId, setDraggingColId] = useState<string | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+
+  const grouped = useMemo(
+    () => groupCollectionsByFolder(collections, folders),
+    [collections, folders]
+  );
+  const folderGroups = grouped.filter((g) => g.folder !== null);
+  const ungroupedCollections = grouped.find((g) => g.folder === null)?.collections || [];
+
+  const draggingCol = draggingColId
+    ? collections.find((c) => c.id === draggingColId) || null
+    : null;
+
+  function setFolderExpanded(folderId: string, expanded: boolean) {
+    setExpandedFolders((prev) => {
+      const next = { ...prev, [folderId]: expanded };
+      writeExpandedFolders(next);
+      return next;
+    });
+  }
+
+  function toggleFolder(folderId: string) {
+    setExpandedFolders((prev) => {
+      const next = { ...prev, [folderId]: !prev[folderId] };
+      writeExpandedFolders(next);
+      return next;
+    });
+  }
+
+  function handleCollectionDragStart(e: DragEvent, colId: string) {
+    e.dataTransfer.setData("text/plain", colId);
+    e.dataTransfer.effectAllowed = "move";
+    setDraggingColId(colId);
+  }
+
+  function handleCollectionDragEnd() {
+    setDraggingColId(null);
+    setDragOverTarget(null);
+  }
+
+  function handleFolderDragOver(e: DragEvent, targetId: string) {
+    if (!onMoveCollectionToFolder) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dragOverTarget !== targetId) {
+      setDragOverTarget(targetId);
+    }
+  }
+
+  function handleDropOnFolder(e: DragEvent, folderId: string | null) {
+    if (!onMoveCollectionToFolder) return;
+    e.preventDefault();
+    const colId = e.dataTransfer.getData("text/plain") || draggingColId;
+    setDraggingColId(null);
+    setDragOverTarget(null);
+    if (!colId) return;
+    const col = collections.find((c) => c.id === colId);
+    if (!col || (col.folder_id || null) === folderId) return;
+    if (folderId) {
+      setFolderExpanded(folderId, true);
+    }
+    onMoveCollectionToFolder(colId, folderId);
+  }
+
   const isSelected = (kind: NavSection["kind"], slug?: string) => {
     if (active.kind !== kind) return false;
     if (kind === "collection" && active.kind === "collection") {
+      return active.slug === slug;
+    }
+    if (kind === "folder" && active.kind === "folder") {
       return active.slug === slug;
     }
     return true;
@@ -70,6 +176,36 @@ export function CollectionSidebar({
   const labelClass = collapsed ? "sr-only" : "min-w-0 truncate opacity-100";
 
   const overlayExpanded = overlay && !collapsed;
+
+  function renderCollectionButton(col: Collection, nested = false) {
+    const canDrag = !collapsed && Boolean(onMoveCollectionToFolder);
+    return (
+      <button
+        key={col.id}
+        type="button"
+        draggable={canDrag}
+        onDragStart={canDrag ? (e) => handleCollectionDragStart(e, col.id) : undefined}
+        onDragEnd={canDrag ? handleCollectionDragEnd : undefined}
+        className={`${navBtn(isSelected("collection", col.slug))} ${
+          nested && !collapsed ? "py-1 text-[13px]" : ""
+        } ${draggingColId === col.id ? "opacity-50" : ""}`}
+        onClick={() => onSelect({ kind: "collection", slug: col.slug })}
+        aria-label={col.name}
+        title={collapsed ? col.name : undefined}
+      >
+        <span className={`flex items-center truncate ${collapsed ? "" : "gap-2"}`}>
+          <span className="shrink-0">{col.icon || "📁"}</span>
+          <span className={labelClass}>{col.name}</span>
+          {col.auto_created && !collapsed && (
+            <span className="rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-800">
+              auto
+            </span>
+          )}
+        </span>
+        {!collapsed && <span className="text-xs text-slate-400">{col.item_count}</span>}
+      </button>
+    );
+  }
 
   return (
     <aside
@@ -130,6 +266,22 @@ export function CollectionSidebar({
         </button>
         <button
           type="button"
+          className={navBtn(isSelected("favorites"))}
+          onClick={() => onSelect({ kind: "favorites" })}
+          aria-label="Favorites"
+          title={collapsed ? "Favorites" : undefined}
+        >
+          <span className={`flex items-center ${collapsed ? "" : "gap-2"}`}>
+            <Star
+              className={`h-4 w-4 shrink-0 ${
+                isSelected("favorites") ? "fill-amber-400 text-amber-500" : "text-amber-500"
+              }`}
+            />
+            <span className={labelClass}>Favorites</span>
+          </span>
+        </button>
+        <button
+          type="button"
           className={navBtn(isSelected("review"))}
           onClick={() => onSelect({ kind: "review" })}
           aria-label="Needs Review"
@@ -156,32 +308,147 @@ export function CollectionSidebar({
 
       <div className="mt-5 flex min-h-0 flex-1 flex-col">
         {!collapsed && (
-          <div className="mb-1.5 shrink-0 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Collections
+          <div className="mb-1.5 flex shrink-0 items-center justify-between px-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Collections
+            </span>
+            {onManageFolders && (
+              <button
+                type="button"
+                onClick={onManageFolders}
+                aria-label="Manage folders"
+                title="Manage folders"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>Folders</span>
+              </button>
+            )}
           </div>
         )}
         <div className={`flex-1 space-y-0.5 overflow-y-auto ${collapsed ? "" : "pr-1"}`}>
-          {collections.map((col) => (
-            <button
-              key={col.id}
-              type="button"
-              className={navBtn(isSelected("collection", col.slug))}
-              onClick={() => onSelect({ kind: "collection", slug: col.slug })}
-              aria-label={col.name}
-              title={collapsed ? col.name : undefined}
-            >
-              <span className={`flex items-center truncate ${collapsed ? "" : "gap-2"}`}>
-                <span className="shrink-0">{col.icon || "📁"}</span>
-                <span className={labelClass}>{col.name}</span>
-                {col.auto_created && !collapsed && (
-                  <span className="rounded bg-amber-100 px-1 py-0.5 text-[10px] font-medium text-amber-800">
-                    auto
-                  </span>
+          {folderGroups.map(({ folder, collections: childCols }) => {
+            if (!folder) return null;
+            const isExpanded = Boolean(expandedFolders[folder.id]);
+            const folderItemCount = childCols.reduce((sum, c) => sum + c.item_count, 0);
+            const hasActiveChild =
+              active.kind === "collection" && childCols.some((c) => c.slug === active.slug);
+            const folderActive = isSelected("folder", folder.slug);
+            const isDragOver = dragOverTarget === folder.id;
+
+            if (collapsed) {
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  className={navBtn(folderActive || hasActiveChild)}
+                  onClick={() => {
+                    setFolderExpanded(folder.id, true);
+                    if (onToggleCollapsed) {
+                      onToggleCollapsed();
+                    } else {
+                      onSelect({ kind: "folder", slug: folder.slug });
+                    }
+                  }}
+                  aria-label={folder.name}
+                  title={`${folder.name} (${folderItemCount})`}
+                >
+                  <span className="shrink-0">{folder.icon || "📁"}</span>
+                </button>
+              );
+            }
+
+            return (
+              <div
+                key={folder.id}
+                onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setDragOverTarget((prev) => (prev === folder.id ? null : prev));
+                  }
+                }}
+                onDrop={(e) => handleDropOnFolder(e, folder.id)}
+                className={`rounded-lg transition ${
+                  isDragOver ? "bg-sky-50 ring-2 ring-sky-400" : ""
+                }`}
+              >
+                <div
+                  className={`group flex items-center rounded-lg transition ${
+                    folderActive
+                      ? "bg-slate-200/80 font-medium text-slate-900"
+                      : hasActiveChild && !isExpanded
+                        ? "bg-slate-200/40 font-medium text-slate-900"
+                        : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    aria-label={folder.name}
+                    onClick={() => toggleFolder(folder.id)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 pr-1 text-left text-sm"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    )}
+                    <span className="shrink-0">{folder.icon || "📁"}</span>
+                    <span className="min-w-0 truncate font-medium">{folder.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelect({ kind: "folder", slug: folder.slug })}
+                    aria-label={`View all in ${folder.name}`}
+                    title={`View all items in ${folder.name}`}
+                    className={`rounded p-1 text-slate-400 transition hover:bg-slate-200/80 hover:text-slate-800 ${
+                      folderActive
+                        ? "text-slate-700 opacity-100"
+                        : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="pr-2.5 text-xs text-slate-400">{folderItemCount}</span>
+                </div>
+
+                {isExpanded && (
+                  <div className="ml-3 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2">
+                    {childCols.length === 0 ? (
+                      <div className="px-2 py-1 text-[11px] italic text-slate-400">
+                        Empty folder
+                      </div>
+                    ) : (
+                      childCols.map((col) => renderCollectionButton(col, true))
+                    )}
+                  </div>
                 )}
-              </span>
-              {!collapsed && <span className="text-xs text-slate-400">{col.item_count}</span>}
-            </button>
-          ))}
+              </div>
+            );
+          })}
+
+          {!collapsed && draggingCol?.folder_id && onMoveCollectionToFolder && (
+            <div
+              onDragOver={(e) => handleFolderDragOver(e, "__ungrouped")}
+              onDragLeave={() =>
+                setDragOverTarget((prev) => (prev === "__ungrouped" ? null : prev))
+              }
+              onDrop={(e) => handleDropOnFolder(e, null)}
+              className={`mt-1.5 rounded-lg border border-dashed px-2.5 py-2 text-center text-[11px] transition ${
+                dragOverTarget === "__ungrouped"
+                  ? "border-sky-400 bg-sky-50 font-medium text-sky-700"
+                  : "border-slate-300 text-slate-400"
+              }`}
+            >
+              Drop here for top-level (no folder)
+            </div>
+          )}
+
+          {folderGroups.length > 0 && ungroupedCollections.length > 0 && (
+            <div className="my-1.5 border-t border-slate-200/80" />
+          )}
+
+          {ungroupedCollections.map((col) => renderCollectionButton(col, false))}
         </div>
       </div>
 

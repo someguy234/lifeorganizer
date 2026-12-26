@@ -1,15 +1,21 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QuickCaptureBar, extractUrlsFromInput } from "../components/QuickCaptureBar";
 import { ItemsTableView } from "../components/ItemsTableView";
 import { ItemDetailDrawer } from "../components/ItemDetailDrawer";
 import { CollectionSidebar } from "../components/CollectionSidebar";
+import { FolderManagerModal } from "../components/FolderManagerModal";
 import { SourcesView } from "../components/SourcesView";
 import { FilterToolbar } from "../components/FilterToolbar";
 import { AskSearchPanel } from "../components/AskSearchPanel";
 import { VaultsSettings } from "../components/VaultsSettings";
-import { api, Collection, KnowledgeItem, SourceSummary } from "../api/client";
+import {
+  HEALTH_ACTIVE_POLL_MS,
+  WorkspacePage,
+  getHealthRefetchInterval,
+} from "../pages/WorkspacePage";
+import { api, Collection, CollectionFolder, KnowledgeItem, SourceSummary } from "../api/client";
 
 const MOCK_COLLECTIONS: Collection[] = [
   {
@@ -464,5 +470,239 @@ describe("LifeOrganizer React Components", () => {
     expect(screen.getByText("Newsletter #42")).toBeInTheDocument();
     expect(screen.getByText("from news@example.com")).toBeInTheDocument();
     expect(document.querySelector('a[href^="content://"]')).toBeNull();
+  });
+
+  it("getHealthRefetchInterval polls only when jobs are queued", () => {
+    expect(getHealthRefetchInterval(undefined)).toBe(false);
+    expect(getHealthRefetchInterval(0)).toBe(false);
+    expect(getHealthRefetchInterval(1)).toBe(HEALTH_ACTIVE_POLL_MS);
+    expect(getHealthRefetchInterval(5)).toBe(HEALTH_ACTIVE_POLL_MS);
+  });
+
+  it("WorkspacePage stops polling /health once queued_jobs reaches 0", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockReturnValue({
+        matches: false,
+        media: "",
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }),
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const healthSpy = vi
+        .spyOn(api, "getHealth")
+        .mockResolvedValueOnce({
+          status: "ok",
+          db_ok: true,
+          worker_running: true,
+          queued_jobs: 2,
+          active_extractor: "pydantic_ai",
+        })
+        .mockResolvedValue({
+          status: "ok",
+          db_ok: true,
+          worker_running: true,
+          queued_jobs: 0,
+          active_extractor: "pydantic_ai",
+        });
+      vi.spyOn(api, "listFolders").mockResolvedValue([]);
+      vi.spyOn(api, "listCollections").mockResolvedValue(MOCK_COLLECTIONS);
+      vi.spyOn(api, "listTags").mockResolvedValue([]);
+      vi.spyOn(api, "listItems").mockResolvedValue({ items: [], total: 0 });
+      vi.spyOn(api, "listJobs").mockResolvedValue({ items: [], total: 0 });
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <WorkspacePage />
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => expect(healthSpy).toHaveBeenCalledTimes(1));
+
+      // While queued_jobs === 2, it should poll again after HEALTH_ACTIVE_POLL_MS
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HEALTH_ACTIVE_POLL_MS + 100);
+      });
+      await waitFor(() => expect(healthSpy).toHaveBeenCalledTimes(2));
+
+      // Now queued_jobs === 0, so advancing further should not trigger more polls
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HEALTH_ACTIVE_POLL_MS * 3);
+      });
+      expect(healthSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: origMatchMedia,
+      });
+    }
+  });
+
+  it("CollectionSidebar renders collapsible folders, toggles children, and supports drag-and-drop", () => {
+    localStorage.clear();
+    const folders: CollectionFolder[] = [
+      {
+        id: "fld-food",
+        slug: "food-drink",
+        name: "Food & Drink",
+        icon: "🍽️",
+        sort_order: 10,
+        collection_count: 2,
+        item_count: 7,
+      },
+    ];
+    const cols: Collection[] = [
+      {
+        ...MOCK_COLLECTIONS[0],
+        id: "col-recipes",
+        slug: "recipes",
+        name: "Recipes",
+        icon: "🍳",
+        folder_id: "fld-food",
+        folder_slug: "food-drink",
+        item_count: 4,
+      },
+      {
+        ...MOCK_COLLECTIONS[0],
+        id: "col-cocktails",
+        slug: "cocktails",
+        name: "Cocktails & Drinks",
+        icon: "🍸",
+        folder_id: "fld-food",
+        folder_slug: "food-drink",
+        item_count: 3,
+      },
+      {
+        ...MOCK_COLLECTIONS[0],
+        id: "col-politics",
+        slug: "politics",
+        name: "Politics",
+        icon: "🏛️",
+        folder_id: null,
+        item_count: 2,
+      },
+    ];
+
+    const onSelect = vi.fn();
+    const onMove = vi.fn();
+    const onManageFolders = vi.fn();
+
+    render(
+      <CollectionSidebar
+        collections={cols}
+        folders={folders}
+        queuedCount={0}
+        active={{ kind: "all" }}
+        onSelect={onSelect}
+        onMoveCollectionToFolder={onMove}
+        onManageFolders={onManageFolders}
+      />
+    );
+
+    // Folders start collapsed so sidebar stays compact; ungrouped collections remain visible
+    const folderBtn = screen.getByRole("button", { name: "Food & Drink" });
+    expect(folderBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Recipes" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Politics" })).toBeInTheDocument();
+
+    // Expanding folder reveals its child collections
+    fireEvent.click(folderBtn);
+    expect(folderBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Recipes" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cocktails & Drinks" })).toBeInTheDocument();
+
+    // Clicking "View all in Food & Drink" navigates to folder view
+    fireEvent.click(screen.getByRole("button", { name: "View all in Food & Drink" }));
+    expect(onSelect).toHaveBeenCalledWith({ kind: "folder", slug: "food-drink" });
+
+    // Clicking "Manage folders" opens folder manager
+    fireEvent.click(screen.getByRole("button", { name: "Manage folders" }));
+    expect(onManageFolders).toHaveBeenCalledTimes(1);
+
+    // Dragging an ungrouped collection onto a folder moves it into that folder
+    const dataTransfer = {
+      data: {} as Record<string, string>,
+      setData(k: string, v: string) {
+        this.data[k] = v;
+      },
+      getData(k: string) {
+        return this.data[k] || "";
+      },
+      effectAllowed: "move",
+      dropEffect: "move",
+    };
+    fireEvent.dragStart(screen.getByRole("button", { name: "Politics" }), { dataTransfer });
+    fireEvent.dragOver(folderBtn, { dataTransfer });
+    fireEvent.drop(folderBtn, { dataTransfer });
+    expect(onMove).toHaveBeenCalledWith("col-politics", "fld-food");
+  });
+
+  it("FolderManagerModal creates folders and assigns collections", async () => {
+    const folders: CollectionFolder[] = [
+      {
+        id: "fld-1",
+        slug: "food-drink",
+        name: "Food & Drink",
+        icon: "🍽️",
+        sort_order: 10,
+        collection_count: 0,
+        item_count: 0,
+      },
+    ];
+    const createSpy = vi.spyOn(api, "createFolder").mockResolvedValue({
+      id: "fld-2",
+      slug: "travel",
+      name: "Travel",
+      icon: "✈️",
+      sort_order: 20,
+      collection_count: 0,
+      item_count: 0,
+    });
+    const updateColSpy = vi
+      .spyOn(api, "updateCollection")
+      .mockResolvedValue({ ...MOCK_COLLECTIONS[0], folder_id: "fld-1" });
+    const onChanged = vi.fn();
+
+    render(
+      <FolderManagerModal
+        open={true}
+        folders={folders}
+        collections={MOCK_COLLECTIONS}
+        onClose={vi.fn()}
+        onChanged={onChanged}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText("New folder name"), { target: { value: "Travel" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Travel" })
+      );
+      expect(onChanged).toHaveBeenCalled();
+    });
+
+    fireEvent.change(screen.getByLabelText("Folder for Coding"), {
+      target: { value: "fld-1" },
+    });
+
+    await waitFor(() => {
+      expect(updateColSpy).toHaveBeenCalledWith("col-1", { folder_id: "fld-1" });
+    });
   });
 });

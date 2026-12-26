@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from lifeorganizer.recipes import RecipeData
 from lifeorganizer.workflows.schemas import ParsingWorkflowConfig
 
 
@@ -54,15 +55,19 @@ class KnowledgeItemResponse(BaseModel):
     summary_good_for: str
     themes: list[str]
     details_markdown: str | None = None
+    recipe: RecipeData | None = None
     source_url: str | None = None
     source_url_confidence: str
     candidate_urls: list[dict[str, Any]]
     original_post_url: str
+    source_title: str | None = None
     platform: str
     author_handle: str | None = None
     thumbnail_url: str | None = None
     provenance_timestamp_sec: int | None = None
     review_status: str
+    review_reason: str | None = None
+    is_favorite: bool = False
     user_notes: str | None = None
     tags: list[TagSummary]
     notion_sync_status: str | None = None
@@ -114,6 +119,7 @@ class IngestResponse(BaseModel):
     source_post_id: str
     canonical_url: str
     platform: str
+    title: str | None = None
     status: str
     duplicate: bool
 
@@ -136,6 +142,7 @@ class IngestionJobResponse(BaseModel):
     source_post_id: str
     canonical_url: str
     platform: str
+    source_title: str | None = None
     feed_source_id: str | None = None
     feed_source_name: str | None = None
     job_type: str
@@ -152,7 +159,6 @@ class IngestionJobResponse(BaseModel):
 
 
 class IngestionJobDetailResponse(IngestionJobResponse):
-    source_title: str | None = None
     author_handle: str | None = None
     fetch_warnings: list[str]
     artifact_types: list[str]
@@ -204,6 +210,16 @@ class SourceListResponse(BaseModel):
     total: int
 
 
+class CollectionFolderResponse(BaseModel):
+    id: str
+    slug: str
+    name: str
+    icon: str | None = None
+    sort_order: int = 0
+    collection_count: int = 0
+    item_count: int = 0
+
+
 class CollectionResponse(BaseModel):
     id: str
     slug: str
@@ -213,11 +229,14 @@ class CollectionResponse(BaseModel):
     extraction_instructions: str | None = None
     workflow_id: str | None = None
     workflow_slug: str | None = None
+    folder_id: str | None = None
+    folder_slug: str | None = None
     source_resolution_mode: str | None = None
     effective_resolution_mode: str
     auto_created: bool
     is_builtin: bool
     default_view: str
+    sort_order: int = 0
     item_count: int
     notion_bound: bool
 

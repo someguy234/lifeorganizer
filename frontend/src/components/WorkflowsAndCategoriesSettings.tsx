@@ -1,20 +1,24 @@
 import { useEffect, useState } from "react";
 import { Download, GitMerge, Plus, RefreshCw, Save, Upload } from "lucide-react";
-import { api, Collection, ParsingWorkflow } from "../api/client";
+import { api, Collection, CollectionFolder, ParsingWorkflow } from "../api/client";
+import { FolderManagerContent } from "./FolderManagerModal";
 
 interface Props {
   collections: Collection[];
+  folders?: CollectionFolder[];
   onChanged: () => void;
 }
 
-export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props) {
+export function WorkflowsAndCategoriesSettings({ collections, folders = [], onChanged }: Props) {
   const [workflows, setWorkflows] = useState<ParsingWorkflow[]>([]);
   const [selectedColId, setSelectedColId] = useState<string>(collections[0]?.id || "");
   const [instructions, setInstructions] = useState("");
   const [workflowId, setWorkflowId] = useState("");
+  const [folderId, setFolderId] = useState("");
   const [resolutionMode, setResolutionMode] = useState<string>("");
   const [mergeTargetId, setMergeTargetId] = useState("");
   const [newCatName, setNewCatName] = useState("");
+  const [newCatFolderId, setNewCatFolderId] = useState("");
   const [yamlText, setYamlText] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -29,14 +33,16 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
     setSelectedColId(selectedCol.id);
     setInstructions(selectedCol.extraction_instructions || "");
     setWorkflowId(selectedCol.workflow_id || "");
+    setFolderId(selectedCol.folder_id || "");
     setResolutionMode(selectedCol.source_resolution_mode || "");
-  }, [selectedCol?.id]);
+  }, [selectedCol?.id, selectedCol?.folder_id]);
 
   async function saveCollection() {
     if (!selectedCol) return;
     await api.updateCollection(selectedCol.id, {
       extraction_instructions: instructions,
       workflow_id: workflowId || null,
+      folder_id: folderId || null,
       source_resolution_mode: (resolutionMode || null) as Collection["source_resolution_mode"],
     });
     setStatusMsg(`Saved instructions & workflow for "${selectedCol.name}".`);
@@ -45,8 +51,12 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
 
   async function createCollection() {
     if (!newCatName.trim()) return;
-    await api.createCollection({ name: newCatName.trim() });
+    await api.createCollection({
+      name: newCatName.trim(),
+      folder_id: newCatFolderId || null,
+    });
     setNewCatName("");
+    setNewCatFolderId("");
     setStatusMsg("Created new top-level collection.");
     onChanged();
   }
@@ -130,11 +140,27 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
         </div>
       )}
 
+      {/* Sidebar Folders */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">Sidebar Folders</h3>
+          <p className="text-xs text-slate-500">
+            Group collections into collapsible folders in the sidebar. Deleting a folder keeps all
+            collections and moves them back to the top level.
+          </p>
+        </div>
+        <FolderManagerContent
+          folders={folders}
+          collections={collections}
+          onChanged={onChanged}
+        />
+      </div>
+
       {/* Per-Category Instructions */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">Per-Category Instructions</h3>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
               placeholder="New category name..."
@@ -142,6 +168,22 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
               onChange={(e) => setNewCatName(e.target.value)}
               className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
             />
+            {folders.length > 0 && (
+              <select
+                aria-label="New category folder"
+                value={newCatFolderId}
+                onChange={(e) => setNewCatFolderId(e.target.value)}
+                className="rounded-lg border border-slate-200 px-2 py-1 text-xs"
+              >
+                <option value="">No folder</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.icon ? `${f.icon} ` : ""}
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={createCollection}
@@ -152,7 +194,7 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
           <select
             value={selectedCol?.id || ""}
             onChange={(e) => setSelectedColId(e.target.value)}
@@ -162,6 +204,21 @@ export function WorkflowsAndCategoriesSettings({ collections, onChanged }: Props
               <option key={c.id} value={c.id}>
                 {c.icon ? `${c.icon} ` : ""}
                 {c.name} {c.auto_created ? "(auto)" : ""}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Category folder"
+            value={folderId}
+            onChange={(e) => setFolderId(e.target.value)}
+            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+          >
+            <option value="">Folder: None (top-level)</option>
+            {folders.map((f) => (
+              <option key={f.id} value={f.id}>
+                Folder: {f.icon ? `${f.icon} ` : ""}
+                {f.name}
               </option>
             ))}
           </select>

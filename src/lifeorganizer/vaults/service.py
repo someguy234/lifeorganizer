@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from lifeorganizer.config import Settings
 from lifeorganizer.db.models import Collection, KnowledgeItem, ObsidianVault, utcnow
+from lifeorganizer.recipes import format_recipe_markdown, parse_recipe_json
 from lifeorganizer.workflows.service import slugify
 
 logger = logging.getLogger(__name__)
@@ -181,6 +182,7 @@ def render_item_note(
         )
         else ""
     )
+    parsed_recipe = parse_recipe_json(item.recipe_json)
     fields = {
         "id": item.id,
         "title": item.title,
@@ -194,9 +196,27 @@ def render_item_note(
         "original_post": source_http_url,
         "source_platform": source_post.platform if source_post else "",
         "review_status": item.review_status,
+        "favorite": True if item.is_favorite else None,
         "item_date": item.item_date.date().isoformat() if item.item_date else "",
         "aliases": [item.title],
     }
+    if parsed_recipe is not None:
+        if parsed_recipe.servings is not None:
+            fields["servings"] = parsed_recipe.servings
+        if parsed_recipe.total_time_minutes is not None:
+            fields["total_time_minutes"] = parsed_recipe.total_time_minutes
+        if parsed_recipe.cuisine:
+            fields["cuisine"] = parsed_recipe.cuisine
+        if parsed_recipe.course:
+            fields["course"] = parsed_recipe.course
+        if parsed_recipe.base_spirit:
+            fields["base_spirit"] = parsed_recipe.base_spirit
+        if parsed_recipe.method:
+            fields["method"] = parsed_recipe.method
+        if parsed_recipe.glassware:
+            fields["glassware"] = parsed_recipe.glassware
+        if parsed_recipe.garnish:
+            fields["garnish"] = parsed_recipe.garnish
     lines = [_frontmatter(fields), "", f"# {item.title}", ""]
     if item.topic:
         lines.extend([f"**Topic:** {item.topic}", ""])
@@ -227,8 +247,11 @@ def render_item_note(
     if meta:
         lines.extend(meta)
         lines.append("")
-    if item.details_markdown and item.details_markdown.strip():
-        lines.extend(["## Details", "", item.details_markdown.strip(), ""])
+    details_md = item.details_markdown.strip() if item.details_markdown and item.details_markdown.strip() else ""
+    if not details_md and parsed_recipe is not None:
+        details_md = format_recipe_markdown(parsed_recipe)
+    if details_md:
+        lines.extend(["## Details", "", details_md, ""])
     if item.user_notes and item.user_notes.strip():
         lines.extend(["## Notes", "", item.user_notes.strip(), ""])
     if item.provenance_quote:
