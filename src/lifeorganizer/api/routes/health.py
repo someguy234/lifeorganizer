@@ -98,6 +98,7 @@ def get_health(
         "worker_running": worker_running,
         "queued_jobs": queued_jobs,
         "active_extractor": settings.extractor_backend,
+        "ask_model": settings.effective_ask_model,
         "agent_reach_available": is_agent_reach_available(),
         "auth_required": settings.auth_required,
         "backup_enabled": settings.backup_enabled,

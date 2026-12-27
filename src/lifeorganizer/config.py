@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     ai_model: str = Field(
         default="anthropic:claude-sonnet-4-5", validation_alias="LIFEORG_AI_MODEL"
     )
+    ask_model: str | None = Field(
+        default=None, validation_alias="LIFEORG_ASK_MODEL"
+    )
     anthropic_api_key: str | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
     openai_api_key: str | None = Field(default=None, validation_alias="OPENAI_API_KEY")
     google_api_key: str | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
@@ -162,6 +165,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "api_token",
+        "ask_model",
         "anthropic_api_key",
         "openai_api_key",
         "google_api_key",
@@ -190,7 +194,13 @@ class Settings(BaseSettings):
         ):
             self.ai_model = DEFAULT_GOOGLE_AI_MODEL
         self.ai_model = normalize_ai_model(self.ai_model)
+        if self.ask_model:
+            self.ask_model = normalize_ai_model(self.ask_model)
         return self
+
+    @property
+    def effective_ask_model(self) -> str:
+        return normalize_ai_model(self.ask_model or self.ai_model)
 
     @property
     def effective_google_api_key(self) -> str | None:

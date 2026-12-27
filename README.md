@@ -127,6 +127,7 @@ Copy `.env.example` → `.env`. Values can also be set in the shell. Settings ar
 |---|---|---|
 | `LIFEORG_EXTRACTOR_BACKEND` | `pydantic_ai` | `pydantic_ai` or `cli_agent` |
 | `LIFEORG_AI_MODEL` | `anthropic:claude-sonnet-4-5` | pydantic-ai model string (`anthropic:…`, `openai:…`, `google:…`, etc.; defaults to `google:gemini-helium` when only `GOOGLE_API_KEY`/`GEMINI_API_KEY` is set) |
+| `LIFEORG_ASK_MODEL` | *(falls back to `LIFEORG_AI_MODEL`)* | Optional separate model string specifically for AI Ask search |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key |
 | `OPENAI_API_KEY` | — | OpenAI API key (extraction and/or Whisper) |
 | `GOOGLE_API_KEY` | — | Google Gemini API key (`GEMINI_API_KEY` also accepted as an alias) |

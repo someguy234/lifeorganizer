@@ -273,16 +273,36 @@ export interface AskChatTurn {
   content: string;
 }
 
+export interface AskTraceStep {
+  step: number;
+  tool: string;
+  label: string;
+  detail?: string;
+  count?: number | null;
+  duration_ms?: number;
+}
+
 export interface AskSearchResult {
   query: string;
   mode: "llm" | "retrieval";
   answer: string;
+  model?: string | null;
   llm_error?: string | null;
   vault_id?: string | null;
   vault_name?: string | null;
   hits: AskSearchHit[];
+  trace?: AskTraceStep[];
   history?: AskChatTurn[];
 }
+
+export type AskStreamEvent =
+  | { type: "start"; model?: string | null; vault_name?: string | null }
+  | { type: "status"; message: string }
+  | { type: "step"; step: AskTraceStep }
+  | { type: "delta"; delta: string }
+  | { type: "reset_answer" }
+  | { type: "done"; result: AskSearchResult }
+  | { type: "error"; detail: string };
 
 export interface FeedSource {
   id: string;
@@ -321,6 +341,7 @@ export interface HealthStatus {
   worker_running: boolean;
   queued_jobs: number;
   active_extractor: string;
+  ask_model?: string | null;
   agent_reach_available?: boolean;
 }
 
@@ -726,6 +747,102 @@ export const api = {
     limit?: number;
     history?: AskChatTurn[];
   }) => apiFetch<AskSearchResult>("/search/ask", { method: "POST", body: JSON.stringify(body) }),
+  askSearchStream: async (
+    body: {
+      query: string;
+      vault_id?: string;
+      collection?: string;
+      limit?: number;
+      history?: AskChatTurn[];
+    },
+    onEvent: (event: AskStreamEvent) => void,
+    signal?: AbortSignal
+  ): Promise<AskSearchResult> => {
+    const res = await fetch(`${API_BASE}/search/ask/stream`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (res.status === 401) {
+      window.dispatchEvent(new Event("lifeorg:unauthorized"));
+      throw new AuthError();
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      let detail = text || `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed?.detail) detail = String(parsed.detail);
+      } catch {
+        // plain text error
+      }
+      throw new Error(detail);
+    }
+    if (!res.body) {
+      throw new Error("Streaming response body unavailable");
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalResult: AskSearchResult | null = null;
+    let streamError: string | null = null;
+
+    function processBlock(block: string) {
+      const dataLines: string[] = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawJson = dataLines.join("\n");
+      let parsed: AskStreamEvent;
+      try {
+        parsed = JSON.parse(rawJson) as AskStreamEvent;
+      } catch {
+        return;
+      }
+      onEvent(parsed);
+      if (parsed.type === "done") {
+        finalResult = parsed.result;
+      } else if (parsed.type === "error") {
+        streamError = parsed.detail || "Search stream failed";
+      }
+    }
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          if (part.trim()) processBlock(part);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        processBlock(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+    if (!finalResult) {
+      throw new Error("Search stream ended before completing");
+    }
+    return finalResult;
+  },
 };
 
 export const TAG_COLOR_CLASSES: Record<string, string> = {

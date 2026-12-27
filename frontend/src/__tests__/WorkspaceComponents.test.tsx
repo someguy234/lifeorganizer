@@ -313,6 +313,7 @@ describe("LifeOrganizer React Components", () => {
         vaults={[]}
         vaultId=""
         onVaultIdChange={vi.fn()}
+        askModel="google:gemini-2.5-flash"
         loading={false}
         messages={[
           { id: "u1", role: "user", content: "python linter" },
@@ -321,6 +322,17 @@ describe("LifeOrganizer React Components", () => {
             role: "assistant",
             content: "**Ruff** is the saved Python linter.\n\n- Fast\n- Written in Rust",
             mode: "llm",
+            model: "google:gemini-2.5-flash",
+            trace: [
+              {
+                step: 1,
+                tool: "search_items",
+                label: "Searched Coding",
+                detail: "Showing 1-1 of 1 matches",
+                count: 1,
+                duration_ms: 12,
+              },
+            ],
             hits: [
               {
                 id: "item-1",
@@ -342,12 +354,89 @@ describe("LifeOrganizer React Components", () => {
         onOpenItem={onOpenItem}
       />
     );
-    expect(screen.getByText("Ruff", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.getByText("Model: google:gemini-2.5-flash")).toBeInTheDocument();
+    expect(screen.getByText("Searched in 1 step")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Searched in 1 step"));
+    expect(screen.getByText("Searched Coding")).toBeInTheDocument();
+
+    // Item title in the rendered answer is auto-linked inline and opens the item directly
+    const inlineLink = screen.getByRole("link", { name: "Ruff" });
+    expect(inlineLink).toHaveAttribute("href", "#item-item-1");
     expect(screen.getByText("Written in Rust")).toBeInTheDocument();
+    fireEvent.click(inlineLink);
+    expect(onOpenItem).toHaveBeenCalledWith("item-1");
+
+    // Cited notes section is collapsed by default and expands on click
+    expect(screen.getByText("Cited notes (1)")).toBeInTheDocument();
+    expect(screen.queryByText("Coding · Fast Python linter")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Cited notes (1)"));
+    expect(screen.getByText("Coding · Fast Python linter")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Ruff", { selector: ".text-xs.font-semibold" }));
+    expect(onOpenItem).toHaveBeenCalledTimes(2);
+
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onAsk).toHaveBeenCalled();
-    fireEvent.click(screen.getByText("Ruff", { selector: ".text-xs.font-semibold" }));
-    expect(onOpenItem).toHaveBeenCalledWith("item-1");
+  });
+
+  it("AskSearchPanel renders explicit inline #item- links even during streaming", () => {
+    const onOpenItem = vi.fn();
+    render(
+      <AskSearchPanel
+        query=""
+        onQueryChange={vi.fn()}
+        vaults={[]}
+        vaultId=""
+        onVaultIdChange={vi.fn()}
+        askModel="google:gemini-helium"
+        loading={true}
+        messages={[
+          { id: "u1", role: "user", content: "summer snacks" },
+          {
+            id: "a1",
+            role: "assistant",
+            content:
+              "### [Pickled Watermelon Rind](#item-rec-42)\n\nPickled Watermelon Rind is crisp and refreshing.",
+            streaming: true,
+            model: "google:gemini-helium",
+            statusText: "Writing answer…",
+            hits: [
+              {
+                id: "rec-42",
+                title: "Pickled Watermelon Rind",
+                collection_slug: "recipes",
+                collection_name: "Recipes",
+                summary_what: "Crisp snack",
+                summary_good_for: "Summer",
+                tags: ["snack"],
+                score: 1,
+                excerpt: "Crisp snack",
+              },
+            ],
+            trace: [
+              {
+                step: 1,
+                tool: "list_tags",
+                label: "Checked tags in Recipes",
+                detail: "snack (41), summer (4)",
+                count: 62,
+                duration_ms: 4,
+              },
+            ],
+          },
+        ]}
+        error={null}
+        onAsk={vi.fn()}
+        onNewChat={vi.fn()}
+        onOpenItem={onOpenItem}
+      />
+    );
+    expect(screen.getByText("Checked tags in Recipes")).toBeInTheDocument();
+    expect(screen.getByText("Writing answer…")).toBeInTheDocument();
+    // Only the heading title is linked — repeated title in body is not double-linked
+    const links = screen.getAllByRole("link", { name: "Pickled Watermelon Rind" });
+    expect(links).toHaveLength(1);
+    fireEvent.click(links[0]);
+    expect(onOpenItem).toHaveBeenCalledWith("rec-42");
   });
 
   it("VaultsSettings creates a vault from selected topics", async () => {

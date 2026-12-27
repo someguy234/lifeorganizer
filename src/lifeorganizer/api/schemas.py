@@ -16,6 +16,7 @@ class HealthResponse(BaseModel):
     worker_running: bool
     queued_jobs: int
     active_extractor: str
+    ask_model: str | None = None
     agent_reach_available: bool
     auth_required: bool
     backup_enabled: bool
@@ -287,14 +288,25 @@ class AskChatTurnResponse(BaseModel):
     content: str
 
 
+class AskTraceStepResponse(BaseModel):
+    step: int
+    tool: str
+    label: str
+    detail: str = ""
+    count: int | None = None
+    duration_ms: int = 0
+
+
 class AskSearchResponse(BaseModel):
     query: str
     mode: Literal["llm", "retrieval"]
     answer: str
+    model: str | None = None
     llm_error: str | None = None
     vault_id: str | None = None
     vault_name: str | None = None
     hits: list[AskSearchHitResponse]
+    trace: list[AskTraceStepResponse] = Field(default_factory=list)
     history: list[AskChatTurnResponse]
     collection_ids: list[str]
     tag_slugs: list[str]

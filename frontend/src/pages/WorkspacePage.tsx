@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, AskChatTurn, KnowledgeItem, ObsidianVault } from "../api/client";
 import { CollectionSidebar, NavSection } from "../components/CollectionSidebar";
@@ -86,6 +86,7 @@ export function WorkspacePage({
   const [askLoading, setAskLoading] = useState(false);
   const [askMessages, setAskMessages] = useState<AskChatMessage[]>([]);
   const [askError, setAskError] = useState<string | null>(null);
+  const askAbortRef = useRef<AbortController | null>(null);
   const [sourceSearchQuery, setSourceSearchQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [platform, setPlatform] = useState("");
@@ -268,49 +269,128 @@ export function WorkspacePage({
     }
   }
 
+  useEffect(() => {
+    return () => {
+      askAbortRef.current?.abort();
+    };
+  }, []);
+
   async function handleAskSearch() {
     const query = askDraft.trim();
     if (!query || askLoading) return;
-    const history: AskChatTurn[] = askMessages.map((message) => ({
-      role: message.role,
-      content: message.content,
-    }));
+    const history: AskChatTurn[] = askMessages
+      .filter((message) => !message.streaming && message.content.trim().length > 0)
+      .map((message) => ({
+        role: message.role,
+        content: message.content,
+      }));
     const userMessage: AskChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
       content: query,
     };
-    setAskMessages((prev) => [...prev, userMessage]);
+    const assistantId = crypto.randomUUID();
+    const initialModel = healthQuery.data?.ask_model ?? null;
+    const assistantPlaceholder: AskChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      model: initialModel,
+      trace: [],
+      statusText: "Starting search…",
+      streaming: true,
+    };
+
+    askAbortRef.current?.abort();
+    const controller = new AbortController();
+    askAbortRef.current = controller;
+
+    setAskMessages((prev) => [...prev, userMessage, assistantPlaceholder]);
     setAskDraft("");
     setAskLoading(true);
     setAskError(null);
+
+    const updateAssistant = (updater: (msg: AskChatMessage) => AskChatMessage) => {
+      setAskMessages((prev) =>
+        prev.map((msg) => (msg.id === assistantId ? updater(msg) : msg))
+      );
+    };
+
     try {
-      const result = await api.askSearch({
-        query,
-        vault_id: askVaultId || undefined,
-        collection: activeCollectionSlug,
-        history,
-      });
-      setAskMessages((prev) => [
-        ...prev,
+      await api.askSearchStream(
         {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          content: result.answer,
-          hits: result.hits,
-          mode: result.mode,
-          llm_error: result.llm_error,
-          vault_name: result.vault_name,
+          query,
+          vault_id: askVaultId || undefined,
+          collection: activeCollectionSlug,
+          history,
         },
-      ]);
+        (event) => {
+          if (event.type === "start") {
+            updateAssistant((msg) => ({
+              ...msg,
+              model: event.model ?? msg.model,
+              vault_name: event.vault_name ?? msg.vault_name,
+            }));
+          } else if (event.type === "status") {
+            updateAssistant((msg) => ({
+              ...msg,
+              statusText: event.message,
+            }));
+          } else if (event.type === "step") {
+            updateAssistant((msg) => ({
+              ...msg,
+              trace: [...(msg.trace || []), event.step],
+            }));
+          } else if (event.type === "delta") {
+            updateAssistant((msg) => ({
+              ...msg,
+              statusText: "Writing answer…",
+              content: msg.content + event.delta,
+            }));
+          } else if (event.type === "reset_answer") {
+            updateAssistant((msg) => ({
+              ...msg,
+              content: "",
+            }));
+          } else if (event.type === "done") {
+            const result = event.result;
+            updateAssistant((msg) => ({
+              ...msg,
+              content: result.answer,
+              hits: result.hits,
+              mode: result.mode,
+              model: result.model ?? msg.model,
+              trace: result.trace ?? msg.trace,
+              llm_error: result.llm_error,
+              vault_name: result.vault_name,
+              statusText: null,
+              streaming: false,
+            }));
+          }
+        },
+        controller.signal
+      );
     } catch (err) {
-      setAskError((err as Error).message);
+      if ((err as Error).name === "AbortError") {
+        setAskMessages((prev) => prev.filter((msg) => msg.id !== assistantId));
+      } else {
+        setAskMessages((prev) =>
+          prev.filter((msg) => msg.id !== assistantId || msg.content.trim().length > 0)
+        );
+        setAskError((err as Error).message);
+      }
     } finally {
+      if (askAbortRef.current === controller) {
+        askAbortRef.current = null;
+      }
       setAskLoading(false);
     }
   }
 
   function handleNewAskChat() {
+    askAbortRef.current?.abort();
+    askAbortRef.current = null;
+    setAskLoading(false);
     setAskMessages([]);
     setAskDraft("");
     setAskError(null);
@@ -472,6 +552,7 @@ export function WorkspacePage({
                   vaults={vaults}
                   vaultId={askVaultId}
                   onVaultIdChange={setAskVaultId}
+                  askModel={healthQuery.data?.ask_model}
                   loading={askLoading}
                   messages={askMessages}
                   error={askError}

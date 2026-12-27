@@ -415,3 +415,340 @@ def test_ask_follow_up_uses_prior_question_for_retrieval(client, db_session_fact
     assert any(hit["title"] == "Ruff" for hit in body["hits"])
     assert captured["history"][0]["content"] == "which python linter did I save?"
     assert "tell me more" in captured["user"]
+
+
+def test_fts_porter_stemming_stop_words_and_legacy_migration(db_session_factory, tmp_path):
+    from sqlalchemy import text
+
+    from lifeorganizer.db.engine import create_db_engine
+    from lifeorganizer.db.fts import ensure_fts_table, sanitize_fts_query_any, search_fts_ids_any
+    from lifeorganizer.db.seed import init_database
+
+    fts_expr = sanitize_fts_query_any("Find me 3 good snacks and appetizers for summer")
+    assert '"Find"' not in fts_expr
+    assert '"3"' not in fts_expr
+    assert '"snacks"*' in fts_expr
+    assert '"appetizers"*' in fts_expr
+
+    with db_session_factory() as session:
+        item = _seed_item(
+            session,
+            collection_slug="recipes",
+            title="Pickled Watermelon Rind",
+            summary="Crisp appetizer and refreshing summer bite",
+            tags=["snack", "summer"],
+        )
+        session.commit()
+        ids = search_fts_ids_any(session, "Find me 3 snacks and appetizers")
+        assert item.id in ids
+
+    # Verify automatic migration of a legacy non-porter FTS table
+    legacy_db = tmp_path / "legacy_fts.db"
+    engine = create_db_engine(legacy_db)
+    init_database(engine)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE knowledge_items_fts"))
+        conn.execute(
+            text(
+                """
+                CREATE VIRTUAL TABLE knowledge_items_fts USING fts5(
+                    knowledge_item_id UNINDEXED,
+                    title, topic, themes_text, summary_what,
+                    summary_good_for, details_markdown, user_notes, tag_names, source_excerpt
+                )
+                """
+            )
+        )
+    ensure_fts_table(engine)
+    with engine.begin() as conn:
+        sql = conn.execute(
+            text("SELECT sql FROM sqlite_master WHERE type='table' AND name='knowledge_items_fts'")
+        ).scalar_one()
+        assert "porter" in sql.lower()
+    engine.dispose()
+
+
+def test_ask_model_env_override_and_health_exposure(client, settings):
+    from lifeorganizer.config import Settings
+
+    default_cfg = Settings(
+        _env_file=None,
+        LIFEORG_AI_MODEL="google:gemini-helium",
+        GOOGLE_API_KEY="k",
+    )
+    assert default_cfg.effective_ask_model == "google:gemini-helium"
+
+    override_cfg = Settings(
+        _env_file=None,
+        LIFEORG_AI_MODEL="google:gemini-helium",
+        LIFEORG_ASK_MODEL="gemini:gemini-2.5-flash",
+        GOOGLE_API_KEY="k",
+    )
+    assert override_cfg.effective_ask_model == "google:gemini-2.5-flash"
+
+    settings.ai_model = "google:gemini-helium"
+    settings.ask_model = "google:gemini-2.5-flash"
+    health_res = client.get("/api/v1/health")
+    assert health_res.status_code == 200
+    assert health_res.json()["ask_model"] == "google:gemini-2.5-flash"
+
+
+def test_agentic_ask_explores_recipes_skips_cocktails_and_reads_full_recipe(
+    db_session_factory, settings
+):
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+    with db_session_factory() as session:
+        # Ensure cocktails collection exists
+        cocktails_col = session.scalar(select(Collection).where(Collection.slug == "cocktails"))
+        if cocktails_col is None:
+            cocktails_col = Collection(slug="cocktails", name="Cocktails & Drinks")
+            session.add(cocktails_col)
+            session.flush()
+
+        for i in range(6):
+            _seed_item(
+                session,
+                collection_slug="cocktails",
+                title=f"Refreshing Summer Afternoon Spritz #{i}",
+                summary="Crisp refreshing summer afternoon cocktail with citrus and ice",
+                tags=["refreshing", "summer"],
+            )
+
+        r1 = _seed_item(
+            session,
+            collection_slug="recipes",
+            title="Pickled Watermelon Rind",
+            summary="Crisp sweet-tangy summer snack made from watermelon rind",
+            tags=["snack", "summer"],
+        )
+        r2 = _seed_item(
+            session,
+            collection_slug="recipes",
+            title="Apricot Pistachio Pops",
+            summary="Chilled fruity summer popsicles with tahini shell",
+            tags=["summer", "frozen-dessert"],
+        )
+        long_steps = [
+            {"step": idx, "text": f"Detailed step {idx} " + ("stir gently " * 14)}
+            for idx in range(1, 15)
+        ]
+        long_steps.append({"step": 15, "text": "FINAL_UNTRUNCATED_STEP_MARKER serve cold."})
+        r1.recipe_json = json.dumps(
+            {
+                "is_cocktail": False,
+                "course": "snack",
+                "ingredients": [{"item": "watermelon rind", "amount": 2, "unit": "cup"}],
+                "instructions": long_steps,
+            }
+        )
+        session.flush()
+        upsert_item_fts(session, r1)
+        session.commit()
+        r1_id, r2_id = r1.id, r2.id
+
+        saw_full_marker = {"value": False}
+
+        def scripted_stream(messages, _info: AgentInfo):
+            async def _gen():
+                tool_returns = [
+                    part
+                    for msg in messages
+                    for part in getattr(msg, "parts", [])
+                    if getattr(part, "part_kind", "") == "tool-return"
+                ]
+                if len(tool_returns) == 0:
+                    yield {
+                        0: DeltaToolCall(
+                            name="list_tags",
+                            json_args=json.dumps({"collection": "recipes"}),
+                            tool_call_id="c1",
+                        )
+                    }
+                elif len(tool_returns) == 1:
+                    yield {
+                        0: DeltaToolCall(
+                            name="search_items",
+                            json_args=json.dumps(
+                                {"collection": "recipes", "tags": ["snack", "summer"]}
+                            ),
+                            tool_call_id="c2",
+                        )
+                    }
+                elif len(tool_returns) == 2:
+                    yield {
+                        0: DeltaToolCall(
+                            name="get_item_details",
+                            json_args=json.dumps({"item_ids": [r1_id, r2_id]}),
+                            tool_call_id="c3",
+                        )
+                    }
+                else:
+                    details_text = str(tool_returns[-1].content)
+                    if "FINAL_UNTRUNCATED_STEP_MARKER" in details_text:
+                        saw_full_marker["value"] = True
+                    yield (
+                        "Here are refreshing summer food recipes from your Recipes collection:\n\n"
+                        f"1. **[Pickled Watermelon Rind](#item-{r1_id})** — crisp and refreshing.\n"
+                        f"2. **[Chilled Apricot Pops](#item-{r2_id})** — chilled fruity pops."
+                    )
+
+            return _gen()
+
+        result = ask_knowledge(
+            session,
+            settings,
+            "Find me 3 good food recipes for a summer afternoon. Snacks, appetizers, something refreshing.",
+            agent_model=FunctionModel(stream_function=scripted_stream),
+        )
+
+    assert result["mode"] == "llm"
+    assert saw_full_marker["value"] is True
+    assert [s["tool"] for s in result["trace"]] == [
+        "list_tags",
+        "search_items",
+        "get_item_details",
+    ]
+    hit_titles = [h["title"] for h in result["hits"]]
+    assert "Pickled Watermelon Rind" in hit_titles
+    assert "Apricot Pistachio Pops" in hit_titles
+    assert all("Spritz" not in title for title in hit_titles)
+
+
+def test_agentic_ask_enforces_strict_vault_scope(db_session_factory, settings):
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+    with db_session_factory() as session:
+        coding = session.scalar(select(Collection).where(Collection.slug == "coding"))
+        _seed_item(
+            session,
+            collection_slug="coding",
+            title="Ruff",
+            summary="Fast Python linter",
+            tags=["python"],
+        )
+        _seed_item(
+            session,
+            collection_slug="politics",
+            title="Zoning Reform",
+            summary="City housing policy debate",
+            tags=["housing"],
+        )
+        vault = ObsidianVault(
+            slug="coding-only",
+            name="Coding Only",
+            collection_ids_json=json.dumps([coding.id]),
+        )
+        session.add(vault)
+        session.commit()
+
+        observed_search_outputs: list[str] = []
+
+        def scripted_stream(messages, _info: AgentInfo):
+            async def _gen():
+                tool_returns = [
+                    part
+                    for msg in messages
+                    for part in getattr(msg, "parts", [])
+                    if getattr(part, "part_kind", "") == "tool-return"
+                ]
+                if len(tool_returns) == 0:
+                    yield {
+                        0: DeltaToolCall(
+                            name="search_items",
+                            json_args=json.dumps({"collection": "politics"}),
+                            tool_call_id="c1",
+                        )
+                    }
+                elif len(tool_returns) == 1:
+                    observed_search_outputs.append(str(tool_returns[-1].content))
+                    yield {
+                        0: DeltaToolCall(
+                            name="search_items",
+                            json_args=json.dumps({}),
+                            tool_call_id="c2",
+                        )
+                    }
+                else:
+                    observed_search_outputs.append(str(tool_returns[-1].content))
+                    yield "Only Ruff is in this vault."
+
+            return _gen()
+
+        result = ask_knowledge(
+            session,
+            settings,
+            "What do I have saved?",
+            vault=vault,
+            agent_model=FunctionModel(stream_function=scripted_stream),
+        )
+
+    assert "Zoning Reform" not in "\n".join(observed_search_outputs)
+    assert "Ruff" in observed_search_outputs[1]
+    assert [h["title"] for h in result["hits"]] == ["Ruff"]
+
+
+def test_ask_stream_endpoint_emits_sse_events(client, db_session_factory):
+    from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+
+    with db_session_factory() as session:
+        _seed_item(
+            session,
+            collection_slug="recipes",
+            title="Pickled Watermelon Rind",
+            summary="Refreshing summer snack",
+            tags=["snack", "summer"],
+        )
+        session.commit()
+
+    def stream_fn(messages, _info: AgentInfo):
+        async def _gen():
+            tool_returns = [
+                part
+                for msg in messages
+                for part in getattr(msg, "parts", [])
+                if getattr(part, "part_kind", "") == "tool-return"
+            ]
+            if len(tool_returns) == 0:
+                yield {
+                    0: DeltaToolCall(
+                        name="search_items",
+                        json_args=json.dumps({"collection": "recipes", "tags": ["snack"]}),
+                        tool_call_id="call-1",
+                    )
+                }
+            else:
+                yield "Try **Pickled "
+                yield "Watermelon Rind**!"
+
+        return _gen()
+
+    client.app.state.ask_model_override = FunctionModel(stream_function=stream_fn)
+    try:
+        res = client.post(
+            "/api/v1/search/ask/stream",
+            json={"query": "summer snack recipe"},
+        )
+    finally:
+        client.app.state.ask_model_override = None
+
+    assert res.status_code == 200
+    assert "text/event-stream" in res.headers["content-type"]
+    events = []
+    for block in res.text.strip().split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+
+    types = [ev["type"] for ev in events]
+    assert "start" in types
+    assert "step" in types
+    assert "delta" in types
+    assert types[-1] == "done"
+    deltas = "".join(ev["delta"] for ev in events if ev["type"] == "delta")
+    assert deltas == "Try **Pickled Watermelon Rind**!"
+    done_payload = events[-1]["result"]
+    assert done_payload["mode"] == "llm"
+    assert done_payload["hits"][0]["title"] == "Pickled Watermelon Rind"
+    assert len(done_payload["trace"]) == 1
+    assert done_payload["trace"][0]["tool"] == "search_items"
