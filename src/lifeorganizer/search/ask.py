@@ -12,7 +12,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from lifeorganizer.config import Settings
+from lifeorganizer.config import Settings, normalize_ai_model
 from lifeorganizer.db.fts import search_fts_ids_any
 from lifeorganizer.db.models import Collection, KnowledgeItem, ObsidianVault
 from lifeorganizer.recipes import format_recipe_markdown, parse_recipe_json, recipe_fts_text
@@ -202,12 +202,19 @@ def retrieve_for_question(
 
 
 def _provider_and_model(settings: Settings) -> tuple[str, str]:
-    raw = (settings.ai_model or "").strip()
+    raw = normalize_ai_model((settings.ai_model or "").strip())
     if ":" in raw:
         provider, model = raw.split(":", 1)
-        return provider.lower(), model
+        provider_lower = provider.lower()
+        if provider_lower in {"google", "google-gla", "gemini", "google-interactions"}:
+            return "google", model
+        if provider_lower in {"openai", "openai-chat", "openai-responses"}:
+            return "openai", model
+        return provider_lower, model
     if settings.anthropic_api_key:
         return "anthropic", raw or "claude-sonnet-4-5"
+    if settings.effective_google_api_key:
+        return "google", raw or "gemini-helium"
     return "openai", raw or "gpt-4.1-mini"
 
 
@@ -236,6 +243,24 @@ def _openai_message_text(data: dict[str, Any]) -> str:
                 parts.append(str(part.get("text") or ""))
         return "".join(parts).strip()
     return ""
+
+
+def _google_message_text(data: dict[str, Any]) -> str:
+    candidates = data.get("candidates") or []
+    if not candidates or not isinstance(candidates[0], dict):
+        return ""
+    content = candidates[0].get("content") or {}
+    parts = content.get("parts") or []
+    texts: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("thought") is True:
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            texts.append(text)
+    return "".join(texts).strip()
 
 
 def normalize_history(history: list[Any] | None) -> list[ChatTurn]:
@@ -304,6 +329,43 @@ def complete_with_llm(
             if not text.strip():
                 raise AskSearchError("The model returned an empty answer")
             return text.strip()
+
+    if provider == "google":
+        api_key = settings.effective_google_api_key
+        if not api_key:
+            raise AskSearchError(
+                "GOOGLE_API_KEY (or GEMINI_API_KEY) is required for comprehensive search"
+            )
+        model_id = model.removeprefix("models/")
+        contents = [
+            {
+                "role": "model" if turn["role"] == "assistant" else "user",
+                "parts": [{"text": turn["content"]}],
+            }
+            for turn in prior
+        ]
+        contents.append({"role": "user", "parts": [{"text": user}]})
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {"maxOutputTokens": 8192},
+        }
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
+        with httpx.Client(timeout=timeout) as client:
+            res = client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent",
+                headers={
+                    "x-goog-api-key": api_key,
+                    "content-type": "application/json",
+                },
+                json=payload,
+            )
+            if res.is_error:
+                raise AskSearchError(f"Google Gemini request failed: {_llm_error_detail(res)}")
+            text = _google_message_text(res.json())
+            if not text:
+                raise AskSearchError("The model returned an empty answer")
+            return text
 
     if not settings.openai_api_key:
         raise AskSearchError("OPENAI_API_KEY is required for comprehensive search")

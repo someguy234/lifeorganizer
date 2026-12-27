@@ -20,10 +20,20 @@ const STATUS_BADGE: Record<string, string> = {
   resolving: "bg-indigo-100 text-indigo-800",
 };
 
+const MODEL_PRESETS = [
+  "google:gemini-helium",
+  "google:gemini-3.5-flash-lite",
+  "google:gemini-4-neon",
+  "google:gemini-4-carbon",
+  "openai:gpt-6-luna",
+  "anthropic:claude-sonnet-4-5",
+];
+
 export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(focusedJobId || null);
   const [detailMap, setDetailMap] = useState<Record<string, IngestionJob>>({});
   const [manualText, setManualText] = useState<Record<string, string>>({});
+  const [retryModel, setRetryModel] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!focusedJobId) return;
@@ -54,7 +64,11 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
 
   async function handleRetry(jobId: string) {
     const pasted = manualText[jobId]?.trim();
-    await api.retryJob(jobId, { manual_text: pasted || undefined });
+    const modelOverride = retryModel[jobId]?.trim();
+    await api.retryJob(jobId, {
+      manual_text: pasted || undefined,
+      model_override: modelOverride || undefined,
+    });
     onRefresh();
   }
 
@@ -143,7 +157,23 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
                       })}
                     </span>
                     <span>{job.items_extracted_count} items</span>
-                    <span>{job.extractor_backend}</span>
+                    {job.extractor_model ? (
+                      <span
+                        title={`Model used: ${job.extractor_model} (backend: ${job.extractor_backend})`}
+                        className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                      >
+                        {job.extractor_model}
+                      </span>
+                    ) : job.model_override ? (
+                      <span
+                        title={`Queued with model override: ${job.model_override}`}
+                        className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] text-violet-700"
+                      >
+                        {job.model_override}
+                      </span>
+                    ) : (
+                      <span>{job.extractor_backend}</span>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleRetry(job.id)}
@@ -164,6 +194,12 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
                   <div className="mt-3 space-y-2.5 border-t border-slate-100 pl-6 pt-3 text-xs">
                     <div className="flex flex-wrap gap-4 text-slate-600">
                       <span>Stage: {detail.last_stage_completed || "—"}</span>
+                      <span>
+                        Model:{" "}
+                        <span className="font-mono text-slate-800">
+                          {detail.extractor_model || detail.model_override || "—"}
+                        </span>
+                      </span>
                       <span>
                         Attempts: {detail.attempts}/{detail.max_attempts}
                       </span>
@@ -197,7 +233,18 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
                       </div>
                     )}
 
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        aria-label="Retry model override"
+                        list="lifeorg-queue-model-presets"
+                        placeholder="Model override (optional, e.g. google:gemini-4-neon)"
+                        value={retryModel[job.id] || ""}
+                        onChange={(e) =>
+                          setRetryModel((prev) => ({ ...prev, [job.id]: e.target.value }))
+                        }
+                        className="w-64 rounded-lg border border-slate-200 px-2.5 py-1 font-mono text-xs"
+                      />
                       <input
                         type="text"
                         placeholder="Optional fallback text to retry with..."
@@ -205,7 +252,7 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
                         onChange={(e) =>
                           setManualText((prev) => ({ ...prev, [job.id]: e.target.value }))
                         }
-                        className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                        className="min-w-[200px] flex-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
                       />
                       <button
                         type="button"
@@ -222,6 +269,11 @@ export function JobsQueueView({ jobs, focusedJobId, onRefresh }: Props) {
           })}
         </div>
       )}
+      <datalist id="lifeorg-queue-model-presets">
+        {MODEL_PRESETS.map((model) => (
+          <option key={model} value={model} />
+        ))}
+      </datalist>
     </div>
   );
 }

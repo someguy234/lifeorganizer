@@ -260,6 +260,106 @@ def test_openai_ask_surfaces_api_error_message(settings):
             raise AssertionError("expected AskSearchError")
 
 
+def test_google_ask_sends_gemini_payload_and_skips_thought_parts(settings):
+    settings.ai_model = "google:gemini-helium"
+    settings.google_api_key = "AIza-test-key"
+    captured: dict = {}
+    captured_headers: dict = {}
+
+    def _capture(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        captured_headers.update(dict(request.headers))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"text": "Let me think...", "thought": True},
+                                {"text": "Ruff is faster."},
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    with respx.mock:
+        respx.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent"
+        ).mock(side_effect=_capture)
+        answer = complete_with_llm(
+            settings,
+            "Answer from notes.",
+            "which one is faster?",
+            history=[
+                {"role": "user", "content": "which python linter did I save?"},
+                {"role": "assistant", "content": "You saved Ruff."},
+            ],
+        )
+
+    assert answer == "Ruff is faster."
+    assert captured_headers["x-goog-api-key"] == "AIza-test-key"
+    assert captured["systemInstruction"] == {"parts": [{"text": "Answer from notes."}]}
+    assert [c["role"] for c in captured["contents"]] == ["user", "model", "user"]
+    assert captured["contents"][0]["parts"] == [{"text": "which python linter did I save?"}]
+    assert captured["contents"][1]["parts"] == [{"text": "You saved Ruff."}]
+    assert captured["contents"][2]["parts"] == [{"text": "which one is faster?"}]
+
+
+def test_google_ask_accepts_legacy_prefixes_and_gemini_key_alias(settings):
+    settings.ai_model = "google-gla:gemini-4-neon"
+    settings.google_api_key = None
+    settings.gemini_api_key = "AIza-gemini-alias"
+
+    with respx.mock:
+        route = respx.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "Saved Ruff."}]}}]},
+            )
+        )
+        answer = complete_with_llm(settings, "system", "question")
+
+    assert answer == "Saved Ruff."
+    assert route.called
+    assert route.calls[0].request.headers["x-goog-api-key"] == "AIza-gemini-alias"
+
+
+def test_google_ask_requires_api_key_and_surfaces_api_error(settings):
+    settings.ai_model = "google:gemini-helium"
+    settings.google_api_key = None
+    settings.gemini_api_key = None
+
+    try:
+        complete_with_llm(settings, "system", "question")
+    except AskSearchError as exc:
+        assert "GOOGLE_API_KEY" in str(exc)
+    else:
+        raise AssertionError("expected AskSearchError")
+
+    settings.google_api_key = "bad-key"
+    with respx.mock:
+        respx.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent"
+        ).mock(
+            return_value=httpx.Response(
+                400,
+                json={"error": {"message": "API key not valid."}},
+            )
+        )
+        try:
+            complete_with_llm(settings, "system", "question")
+        except AskSearchError as exc:
+            assert "API key not valid." in str(exc)
+        else:
+            raise AssertionError("expected AskSearchError")
+
+
 def test_ask_search_api_falls_back_without_llm(client, db_session_factory, settings):
     with db_session_factory() as session:
         _seed_item(

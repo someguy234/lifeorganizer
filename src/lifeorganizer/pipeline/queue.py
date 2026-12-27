@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from lifeorganizer.adapters.base import NON_RETRYABLE_FETCH_ERRORS
 from lifeorganizer.adapters.registry import AdapterRegistry
+from lifeorganizer.config import normalize_ai_model
 from lifeorganizer.db.models import IngestionJob, SourceArtifact, SourcePost, utcnow
 from lifeorganizer.pipeline.content import (
     ContentSourceType,
@@ -252,6 +253,7 @@ class JobQueue:
         *,
         source_post_id: str,
         extractor_backend: str = "default",
+        model_override: str | None = None,
         user_hint: str | None = None,
         suggested_collection_id: str | None = None,
         priority: int = 40,
@@ -259,12 +261,14 @@ class JobQueue:
         source = session.get(SourcePost, source_post_id)
         if source is None:
             raise ValueError(f"SourcePost {source_post_id} not found")
+        normalized_model = normalize_ai_model(model_override) if model_override else None
         job = IngestionJob(
             source_post_id=source.id,
             job_type="re_extract",
             status="queued",
             priority=priority,
             extractor_backend=extractor_backend,
+            model_override=normalized_model or None,
             user_hint=user_hint,
             suggested_collection_id=suggested_collection_id,
             last_stage_completed="fetched",
@@ -363,6 +367,7 @@ class JobQueue:
         force_refetch: bool = False,
         manual_text: str | None = None,
         extractor_backend: str | None = None,
+        model_override: str | None = None,
     ) -> IngestionJob:
         job = session.get(IngestionJob, job_id)
         if job is None:
@@ -381,6 +386,8 @@ class JobQueue:
             job.job_type = "full_ingest"
         if extractor_backend:
             job.extractor_backend = extractor_backend
+        normalized_model = normalize_ai_model(model_override) if model_override else None
+        job.model_override = normalized_model or None
         job.status = "queued"
         job.attempts = 0
         job.error_code = None

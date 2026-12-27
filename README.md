@@ -10,7 +10,7 @@ Local-first bookmark and video knowledge extractor. Paste links from **X, Bluesk
 - **Node.js 20+** and `npm` (frontend build)
 - **`ffmpeg`** (Instagram / video audio extraction)
 - **One AI backend**:
-  - API keys: `ANTHROPIC_API_KEY` and/or `OPENAI_API_KEY`, **or**
+  - API keys: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and/or `GOOGLE_API_KEY` (or `GEMINI_API_KEY`), **or**
   - Local CLI: authenticated `claude` CLI with `LIFEORG_EXTRACTOR_BACKEND=cli_agent`
 
 Optional:
@@ -31,8 +31,8 @@ uv sync
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env — set ANTHROPIC_API_KEY or OPENAI_API_KEY
-# (or LIFEORG_EXTRACTOR_BACKEND=cli_agent)
+# Edit .env — set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GOOGLE_API_KEY
+# (and LIFEORG_AI_MODEL, e.g. google:gemini-helium or google:gemini-3.5-flash-lite — or LIFEORG_EXTRACTOR_BACKEND=cli_agent)
 
 # 3. Initialize SQLite DB + seed default collections/workflows
 uv run lifeorg init
@@ -126,9 +126,10 @@ Copy `.env.example` → `.env`. Values can also be set in the shell. Settings ar
 | Variable | Default | Description |
 |---|---|---|
 | `LIFEORG_EXTRACTOR_BACKEND` | `pydantic_ai` | `pydantic_ai` or `cli_agent` |
-| `LIFEORG_AI_MODEL` | `anthropic:claude-sonnet-4-5` | pydantic-ai model string (`anthropic:…`, `openai:…`, etc.) |
+| `LIFEORG_AI_MODEL` | `anthropic:claude-sonnet-4-5` | pydantic-ai model string (`anthropic:…`, `openai:…`, `google:…`, etc.; defaults to `google:gemini-helium` when only `GOOGLE_API_KEY`/`GEMINI_API_KEY` is set) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key |
 | `OPENAI_API_KEY` | — | OpenAI API key (extraction and/or Whisper) |
+| `GOOGLE_API_KEY` | — | Google Gemini API key (`GEMINI_API_KEY` also accepted as an alias) |
 | `LIFEORG_CLI_AGENT_CMD` | `claude` | CLI binary when using `cli_agent` |
 | `LIFEORG_CLI_AGENT_TIMEOUT` | `180` | CLI agent subprocess timeout (seconds) |
 | `LIFEORG_MAX_AGENT_TURNS` | `20` | Max model request turns per job (floor vs workflow setting) |
@@ -274,7 +275,7 @@ cp .env.example .env
 
 Set at least:
 
-- `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
+- `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GOOGLE_API_KEY` (with matching `LIFEORG_AI_MODEL`, e.g. `google:gemini-helium` or `google:gemini-3.5-flash-lite`)
 - `LIFEORG_API_TOKEN` to a long random password
 
 Generate a token:

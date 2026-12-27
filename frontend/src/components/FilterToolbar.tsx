@@ -1,4 +1,12 @@
-import { LayoutGrid, Search, Sparkles, Star, Table2 } from "lucide-react";
+import {
+  CalendarArrowDown,
+  CalendarArrowUp,
+  LayoutGrid,
+  Search,
+  Sparkles,
+  Star,
+  Table2,
+} from "lucide-react";
 import { Tag, TAG_COLOR_CLASSES } from "../api/client";
 
 interface Props {
@@ -11,6 +19,8 @@ interface Props {
   onToggleTag: (slug: string) => void;
   platform: string;
   onPlatformChange: (p: string) => void;
+  sortOrder?: "date_desc" | "date_asc";
+  onToggleSortOrder?: () => void;
   favoritesOnly?: boolean;
   onToggleFavoritesOnly?: () => void;
   viewMode: "table" | "gallery";
@@ -28,6 +38,8 @@ export function FilterToolbar({
   onToggleTag,
   platform,
   onPlatformChange,
+  sortOrder = "date_desc",
+  onToggleSortOrder,
   favoritesOnly = false,
   onToggleFavoritesOnly,
   viewMode,
@@ -130,6 +142,34 @@ export function FilterToolbar({
             <option value="note">Note</option>
             <option value="text">Text / Content</option>
           </select>
+
+          {onToggleSortOrder && (
+            <button
+              type="button"
+              onClick={onToggleSortOrder}
+              aria-label={
+                sortOrder === "date_asc"
+                  ? "Sort by date: oldest first"
+                  : "Sort by date: newest first"
+              }
+              title={
+                sortOrder === "date_asc"
+                  ? "Date: oldest first (click to sort newest first)"
+                  : "Date: newest first (click to sort oldest first)"
+              }
+              className={`inline-flex items-center justify-center rounded-lg border p-1.5 text-xs transition ${
+                sortOrder === "date_asc"
+                  ? "border-slate-400 bg-slate-100 text-slate-900"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              {sortOrder === "date_asc" ? (
+                <CalendarArrowUp className="h-4 w-4" />
+              ) : (
+                <CalendarArrowDown className="h-4 w-4" />
+              )}
+            </button>
+          )}
 
           <span className="text-xs text-slate-500">{total} items</span>
         </div>

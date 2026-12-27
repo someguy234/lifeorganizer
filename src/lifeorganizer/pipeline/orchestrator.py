@@ -362,15 +362,21 @@ class PipelineOrchestrator:
         session.commit()
 
         backend = self._select_backend(job, initial_workflow if suggested_col else None)
+        extract_kwargs: dict[str, Any] = {
+            "allow_auto_create_categories": self.settings.auto_create_categories != "disabled",
+            "workflow": initial_workflow if suggested_col else None,
+        }
+        if job.model_override:
+            extract_kwargs["model_override"] = job.model_override
         extraction: ExtractionResult = await backend.extract(
             ctx,
             col_specs,
             existing_tags,
-            allow_auto_create_categories=self.settings.auto_create_categories != "disabled",
-            workflow=initial_workflow if suggested_col else None,
+            **extract_kwargs,
         )
 
         # Record observability trace & token metrics
+        job.extractor_model = (extraction.extractor_model or "").strip() or None
         job.agent_trace_json = json.dumps([s.model_dump() for s in extraction.agent_trace])
         job.input_tokens = extraction.input_tokens
         job.output_tokens = extraction.output_tokens
@@ -542,6 +548,7 @@ class PipelineOrchestrator:
                 provenance_timestamp_sec=draft.provenance_timestamp_sec,
                 review_status=review_status,
                 review_reason=review_reason_text,
+                extractor_model=job.extractor_model,
                 item_date=source.published_at or utcnow(),
             )
             session.add(item)

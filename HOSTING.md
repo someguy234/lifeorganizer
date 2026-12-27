@@ -32,9 +32,9 @@ On this WSL machine:
   - `lifeorganizer.db-wal` (if present)
   - `lifeorganizer.db-shm` (if present)
 - Your Instagram Netscape `cookies.txt`
-- API keys you already use (`ANTHROPIC_API_KEY` and/or `OPENAI_API_KEY`, plus any optional keys)
+- API keys you already use (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and/or `GOOGLE_API_KEY`, plus any optional keys)
 
-The Docker image uses cloud AI APIs. It does **not** include the `claude` CLI or local Whisper. On the NAS, set `LIFEORG_EXTRACTOR_BACKEND=pydantic_ai` and provide an Anthropic or OpenAI key.
+The Docker image uses cloud AI APIs. It does **not** include the `claude` CLI or local Whisper. On the NAS, set `LIFEORG_EXTRACTOR_BACKEND=pydantic_ai` and provide an Anthropic, OpenAI, or Google API key.
 
 Confirm the mount before copying:
 
@@ -169,7 +169,8 @@ Edit `.env` and set at least:
 
 ```bash
 LIFEORG_EXTRACTOR_BACKEND=pydantic_ai
-ANTHROPIC_API_KEY=...          # and/or OPENAI_API_KEY
+LIFEORG_AI_MODEL=google:gemini-helium   # or google:gemini-3.5-flash-lite / google:gemini-4-neon / anthropic:… / openai:…
+GOOGLE_API_KEY=...             # and/or ANTHROPIC_API_KEY / OPENAI_API_KEY
 LIFEORG_API_TOKEN=...          # long random password; required for phone login
 ```
 

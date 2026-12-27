@@ -233,6 +233,8 @@ class IngestionJob(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     extractor_backend: Mapped[str] = mapped_column(String(32), nullable=False, default="default")
+    extractor_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    model_override: Mapped[str | None] = mapped_column(String(120), nullable=True)
     user_hint: Mapped[str | None] = mapped_column(Text, nullable=True)
     suggested_collection_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("collections.id", ondelete="SET NULL"), nullable=True
@@ -312,6 +314,7 @@ class KnowledgeItem(Base):
         String(24), nullable=False, default="pending_review"
     )
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extractor_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
     is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     item_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

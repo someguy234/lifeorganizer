@@ -20,6 +20,15 @@ interface Props {
   onUpdated: () => void;
 }
 
+const REEXTRACT_MODEL_PRESETS = [
+  "google:gemini-helium",
+  "google:gemini-3.5-flash-lite",
+  "google:gemini-4-neon",
+  "google:gemini-4-carbon",
+  "openai:gpt-6-luna",
+  "anthropic:claude-sonnet-4-5",
+];
+
 export function ItemDetailDrawer({ item, collections, folders = [], onClose, onUpdated }: Props) {
   const [detail, setDetail] = useState<KnowledgeItem | null>(item);
   const [title, setTitle] = useState("");
@@ -31,6 +40,7 @@ export function ItemDetailDrawer({ item, collections, folders = [], onClose, onU
   const [tagsText, setTagsText] = useState("");
   const [themesText, setThemesText] = useState("");
   const [userNotes, setUserNotes] = useState("");
+  const [reExtractModel, setReExtractModel] = useState("");
   const [saving, setSaving] = useState(false);
   const [evaluations, setEvaluations] = useState<ExtractionEvaluation[]>([]);
 
@@ -50,6 +60,7 @@ export function ItemDetailDrawer({ item, collections, folders = [], onClose, onU
     setTagsText(item.tags.map((t) => t.name).join(", "));
     setThemesText((item.themes || []).join(", "));
     setUserNotes(item.user_notes || "");
+    setReExtractModel("");
     api.getItem(item.id).then(setDetail).catch(() => {});
     api.listEvaluations({ knowledge_item_id: item.id, limit: 5 }).then(setEvaluations).catch(() => {});
   }, [item]);
@@ -125,7 +136,11 @@ export function ItemDetailDrawer({ item, collections, folders = [], onClose, onU
 
   async function handleReExtract() {
     if (!detail) return;
-    await api.reExtractSource(detail.source_post_id);
+    await api.reExtractSource(
+      detail.source_post_id,
+      "default",
+      reExtractModel.trim() || undefined
+    );
     onUpdated();
   }
 
@@ -180,6 +195,14 @@ export function ItemDetailDrawer({ item, collections, folders = [], onClose, onU
             <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
               {detail.review_status}
             </span>
+            {detail.extractor_model && (
+              <span
+                title="Model used to extract this item"
+                className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700"
+              >
+                {detail.extractor_model}
+              </span>
+            )}
             {detail.notion_sync_status && (
               <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700">
                 Notion: {detail.notion_sync_status}
@@ -414,6 +437,28 @@ export function ItemDetailDrawer({ item, collections, folders = [], onClose, onU
                 </pre>
               </details>
             )}
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2">
+              <span className="text-[11px] text-slate-500">
+                Extracted with:{" "}
+                <span className="font-mono text-slate-700">
+                  {detail.extractor_model || "unknown"}
+                </span>
+              </span>
+              <input
+                type="text"
+                aria-label="Re-extract model override"
+                list="lifeorg-item-model-presets"
+                value={reExtractModel}
+                onChange={(e) => setReExtractModel(e.target.value)}
+                placeholder="Re-extract model override (optional)"
+                className="ml-auto w-56 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700"
+              />
+              <datalist id="lifeorg-item-model-presets">
+                {REEXTRACT_MODEL_PRESETS.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+            </div>
           </div>
 
           {evaluations.length > 0 && (

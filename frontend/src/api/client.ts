@@ -115,6 +115,7 @@ export interface KnowledgeItem {
   provenance_timestamp_sec?: number | null;
   review_status: "pending_review" | "needs_review" | "approved" | "archived";
   review_reason?: string | null;
+  extractor_model?: string | null;
   is_favorite?: boolean;
   user_notes?: string | null;
   tags: Tag[];
@@ -177,6 +178,8 @@ export interface IngestionJob {
   job_type: string;
   status: string;
   extractor_backend: string;
+  extractor_model?: string | null;
+  model_override?: string | null;
   attempts: number;
   max_attempts: number;
   last_stage_completed?: string | null;
@@ -333,6 +336,7 @@ export interface SourceItemSummary {
 export interface SourceLatestJob {
   id: string;
   status: string;
+  extractor_model?: string | null;
   error_code?: string | null;
   error_message?: string | null;
   items_extracted_count: number;
@@ -419,10 +423,12 @@ export const api = {
     }),
   logout: () => apiFetch<SessionStatus>("/auth/logout", { method: "POST" }),
 
-  listSources: (params?: { q?: string; platform?: string }) => {
+  listSources: (params?: { q?: string; platform?: string; limit?: number; offset?: number }) => {
     const sp = new URLSearchParams();
     if (params?.q) sp.set("q", params.q);
     if (params?.platform) sp.set("platform", params.platform);
+    if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+    if (params?.offset !== undefined) sp.set("offset", String(params.offset));
     const qs = sp.toString();
     return apiFetch<{ items: SourceSummary[]; total: number }>(
       `/sources${qs ? `?${qs}` : ""}`
@@ -488,6 +494,8 @@ export const api = {
     review_status?: string;
     favorite?: boolean;
     sort?: string;
+    limit?: number;
+    offset?: number;
   }) => {
     const sp = new URLSearchParams();
     if (params.collection) sp.set("collection", params.collection);
@@ -499,6 +507,8 @@ export const api = {
     if (params.review_status) sp.set("review_status", params.review_status);
     if (params.favorite !== undefined) sp.set("favorite", String(params.favorite));
     if (params.sort) sp.set("sort", params.sort);
+    if (params.limit !== undefined) sp.set("limit", String(params.limit));
+    if (params.offset !== undefined) sp.set("offset", String(params.offset));
     const qs = sp.toString();
     return apiFetch<{ items: KnowledgeItem[]; total: number }>(`/items${qs ? `?${qs}` : ""}`);
   },
@@ -569,20 +579,42 @@ export const api = {
     );
   },
 
-  listJobs: (status?: string) =>
-    apiFetch<{ items: IngestionJob[]; total: number }>(
-      `/jobs${status ? `?status=${encodeURIComponent(status)}` : ""}`
-    ),
+  listJobs: (params?: string | { status?: string; limit?: number; offset?: number }) => {
+    const normalized = typeof params === "string" ? { status: params } : params;
+    const sp = new URLSearchParams();
+    if (normalized?.status) sp.set("status", normalized.status);
+    if (normalized?.limit !== undefined) sp.set("limit", String(normalized.limit));
+    if (normalized?.offset !== undefined) sp.set("offset", String(normalized.offset));
+    const qs = sp.toString();
+    return apiFetch<{ items: IngestionJob[]; total: number }>(
+      `/jobs${qs ? `?${qs}` : ""}`
+    );
+  },
   getJob: (id: string) => apiFetch<IngestionJob>(`/jobs/${id}`),
-  retryJob: (id: string, body?: { force_refetch?: boolean; manual_text?: string }) =>
+  retryJob: (
+    id: string,
+    body?: {
+      force_refetch?: boolean;
+      manual_text?: string;
+      extractor_backend?: string;
+      model_override?: string;
+    }
+  ) =>
     apiFetch<IngestionJob>(`/jobs/${id}/retry`, {
       method: "POST",
       body: JSON.stringify(body || {}),
     }),
-  reExtractSource: (sourceId: string, extractor_backend = "default") =>
+  reExtractSource: (
+    sourceId: string,
+    extractor_backend = "default",
+    model_override?: string
+  ) =>
     apiFetch<IngestionJob>(`/sources/${sourceId}/re-extract`, {
       method: "POST",
-      body: JSON.stringify({ extractor_backend }),
+      body: JSON.stringify({
+        extractor_backend,
+        ...(model_override ? { model_override } : {}),
+      }),
     }),
 
   listWorkflows: () => apiFetch<ParsingWorkflow[]>("/workflows"),

@@ -220,6 +220,7 @@ def test_end_to_end_pipeline_multi_item_verification_auto_category_and_fts(
         assert job is not None
         assert job.status in ("completed", "needs_review")
         assert job.items_extracted_count == 3
+        assert job.extractor_model == "test-model"
         assert job.input_tokens == 420
         assert job.agent_trace_json and "search_github_repos" in job.agent_trace_json
 
@@ -230,6 +231,7 @@ def test_end_to_end_pipeline_multi_item_verification_auto_category_and_fts(
 
         by_title = {i.title: i for i in items}
         assert by_title["uv"].source_url_confidence == "verified"
+        assert by_title["uv"].extractor_model == "test-model"
 
         # 404 repo automatically routed to needs_review!
         assert by_title["MysteryLib"].source_url_confidence == "ambiguous"
@@ -472,3 +474,102 @@ def test_concurrent_workers_do_not_hit_sqlite_database_locked(settings, db_sessi
         assert all(j.status in ("completed", "needs_review") for j in jobs), [
             (j.status, j.error_code, j.error_message) for j in jobs
         ]
+
+
+def test_retry_and_reextract_model_override_exposed_via_api(client, settings):
+    class RecordingModelExtractor:
+        name = "pydantic_ai"
+
+        def __init__(self) -> None:
+            self.seen_overrides: list[str | None] = []
+
+        async def extract(
+            self,
+            source,
+            collections,
+            existing_tags,
+            *,
+            allow_auto_create_categories=True,
+            workflow=None,
+            model_override=None,
+        ):
+            self.seen_overrides.append(model_override)
+            used = model_override or "openai:gpt-6-luna"
+            return ExtractionResult(
+                items=[
+                    ExtractedItemDraft(
+                        collection_slug="coding",
+                        title="Ruff",
+                        summary_what="Fast Python linter.",
+                        summary_good_for="Linting Python code.",
+                        source_url="https://github.com/astral-sh/ruff",
+                        source_url_confidence="verified",
+                        tags=["python"],
+                    )
+                ],
+                extractor_model=used,
+                input_tokens=100,
+                output_tokens=50,
+            )
+
+    payload = FetchedSourcePayload(
+        platform=Platform.YOUTUBE,
+        canonical_url="https://www.youtube.com/watch?v=modeltrack1",
+        title="Ruff Demo",
+        caption_text="Check out Ruff on GitHub.",
+        source_method="mock",
+    )
+    extractor = RecordingModelExtractor()
+    app = client.app
+    orch = PipelineOrchestrator(
+        settings=settings,
+        registry=AdapterRegistry(adapters=[MockAdapter(payload=payload)]),
+        verifier=StubUrlVerifier({}),
+        extractor_backends={"pydantic_ai": extractor},
+    )
+
+    with app.state.session_factory() as session:
+        src, job, _ = app.state.queue.enqueue_url(
+            session, url="https://www.youtube.com/watch?v=modeltrack1"
+        )
+        session.commit()
+        job_id, src_id = job.id, src.id
+
+    with app.state.session_factory() as session:
+        job = session.get(IngestionJob, job_id)
+        asyncio.run(orch.process_job(session, job))
+        session.commit()
+
+    jobs_res = client.get("/api/v1/jobs").json()
+    assert jobs_res["items"][0]["extractor_model"] == "openai:gpt-6-luna"
+
+    items_res = client.get("/api/v1/items").json()
+    assert items_res["items"][0]["extractor_model"] == "openai:gpt-6-luna"
+
+    # Retry with a Google model override (legacy alias normalized to google:)
+    retry_res = client.post(
+        f"/api/v1/jobs/{job_id}/retry",
+        json={"model_override": "gemini:gemini-4-neon"},
+    )
+    assert retry_res.status_code == 202
+    assert retry_res.json()["model_override"] == "google:gemini-4-neon"
+
+    with app.state.session_factory() as session:
+        job = session.get(IngestionJob, job_id)
+        asyncio.run(orch.process_job(session, job))
+        session.commit()
+
+    assert extractor.seen_overrides == [None, "google:gemini-4-neon"]
+    job_detail = client.get(f"/api/v1/jobs/{job_id}").json()
+    assert job_detail["extractor_model"] == "google:gemini-4-neon"
+
+    items_after = client.get("/api/v1/items").json()
+    assert items_after["items"][0]["extractor_model"] == "google:gemini-4-neon"
+
+    # Re-extract source with model_override stores it on the newly queued job
+    reextract_res = client.post(
+        f"/api/v1/sources/{src_id}/re-extract",
+        json={"model_override": "google:gemini-helium"},
+    )
+    assert reextract_res.status_code == 202
+    assert reextract_res.json()["model_override"] == "google:gemini-helium"

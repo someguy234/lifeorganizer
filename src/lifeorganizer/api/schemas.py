@@ -67,6 +67,7 @@ class KnowledgeItemResponse(BaseModel):
     provenance_timestamp_sec: int | None = None
     review_status: str
     review_reason: str | None = None
+    extractor_model: str | None = None
     is_favorite: bool = False
     user_notes: str | None = None
     tags: list[TagSummary]
@@ -148,6 +149,8 @@ class IngestionJobResponse(BaseModel):
     job_type: str
     status: str
     extractor_backend: str
+    extractor_model: str | None = None
+    model_override: str | None = None
     attempts: int
     max_attempts: int
     last_stage_completed: str | None = None
@@ -185,6 +188,7 @@ class SourceItemSummaryResponse(BaseModel):
 class SourceLatestJobResponse(BaseModel):
     id: str
     status: str
+    extractor_model: str | None = None
     error_code: str | None = None
     error_message: str | None = None
     items_extracted_count: int

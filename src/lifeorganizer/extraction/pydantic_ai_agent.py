@@ -7,6 +7,7 @@ from typing import Any
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.exceptions import UsageLimitExceeded
 
+from lifeorganizer.config import normalize_ai_model
 from lifeorganizer.extraction.base import (
     AgentBudgetError,
     CollectionSpec,
@@ -106,12 +107,16 @@ class PydanticAIExtractorAgent:
         *,
         allow_auto_create_categories: bool = True,
         workflow: ParsingWorkflowConfig | None = None,
+        model_override: str | None = None,
     ) -> ExtractionResult:
-        chosen_model = (
-            workflow.model_override
-            if (workflow and workflow.model_override and isinstance(self.model, str))
-            else self.model
+        override = (model_override or "").strip() or (
+            workflow.model_override.strip()
+            if (workflow and workflow.model_override)
+            else ""
         )
+        chosen_model = override if (override and isinstance(self.model, str)) else self.model
+        if isinstance(chosen_model, str):
+            chosen_model = normalize_ai_model(chosen_model)
         system_prompt = build_system_prompt(
             collections,
             existing_tags,

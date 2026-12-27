@@ -12,6 +12,7 @@ import { api, isHttpUrl, SourceSummary } from "../api/client";
 
 interface Props {
   sources: SourceSummary[];
+  totalCount?: number;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   platform: string;
@@ -35,6 +36,7 @@ const JOB_STATUS_BADGE: Record<string, string> = {
 
 export function SourcesView({
   sources,
+  totalCount,
   searchQuery,
   onSearchChange,
   platform,
@@ -134,7 +136,11 @@ export function SourcesView({
         </label>
 
         <span className="ml-auto text-xs text-slate-500">
-          {visibleSources.length} of {sources.length} sources
+          {totalCount != null && totalCount > sources.length
+            ? onlyEmpty || onlyFailed
+              ? `${visibleSources.length} matching (${sources.length} of ${totalCount} loaded)`
+              : `${sources.length} of ${totalCount} sources`
+            : `${visibleSources.length} of ${sources.length} sources`}
         </span>
       </div>
 

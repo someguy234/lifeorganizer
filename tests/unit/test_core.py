@@ -402,6 +402,68 @@ def test_dotenv_exports_openai_key_for_pydantic_ai(tmp_path, monkeypatch):
     assert agent is not None
 
 
+def test_dotenv_exports_google_key_and_normalizes_google_models(tmp_path, monkeypatch):
+    import os
+
+    from pydantic_ai import Agent
+
+    from lifeorganizer.config import load_env_into_environ, normalize_ai_model
+    from lifeorganizer.extraction.evaluator import _build_evaluator_agent
+
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "LIFEORG_AI_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "GOOGLE_API_KEY=AIza-test-google-key\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_env_into_environ(env_file)
+    assert loaded == env_file
+    assert os.environ.get("GOOGLE_API_KEY") == "AIza-test-google-key"
+    assert "ANTHROPIC_API_KEY" not in os.environ
+
+    cfg = Settings(_env_file=env_file)
+    assert cfg.google_api_key == "AIza-test-google-key"
+    assert cfg.effective_google_api_key == "AIza-test-google-key"
+    assert cfg.anthropic_api_key is None
+    assert cfg.openai_api_key is None
+    assert cfg.ai_model == "google:gemini-helium"
+
+    assert normalize_ai_model("google:gemini-helium") == "google:gemini-helium"
+    assert normalize_ai_model("google-gla:gemini-3.5-flash-lite") == "google:gemini-3.5-flash-lite"
+    assert normalize_ai_model("gemini:gemini-4-neon") == "google:gemini-4-neon"
+    assert normalize_ai_model("gemini-4-neon") == "google:gemini-4-neon"
+
+    # Verify pydantic-ai accepts the Google model string without UserError
+    agent = Agent(cfg.ai_model)
+    assert agent is not None
+    evaluator_agent = _build_evaluator_agent("google-gla:gemini-4-neon")
+    assert evaluator_agent is not None
+
+
+def test_settings_supports_gemini_api_key_alias_and_explicit_model(monkeypatch):
+    import os
+
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "LIFEORG_AI_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg = Settings(
+        _env_file=None,
+        GEMINI_API_KEY="AIza-gemini-alias",
+        LIFEORG_AI_MODEL="gemini:gemini-4-neon",
+    )
+    assert cfg.google_api_key is None
+    assert cfg.gemini_api_key == "AIza-gemini-alias"
+    assert cfg.effective_google_api_key == "AIza-gemini-alias"
+    assert cfg.ai_model == "google:gemini-4-neon"
+
+    cfg.export_provider_env()
+    assert os.environ.get("GEMINI_API_KEY") == "AIza-gemini-alias"
+    assert "GOOGLE_API_KEY" not in os.environ
+
+
 def test_delete_and_patch_item_updates_tag_counts_and_prunes_empty_tags(client):
     app = client.app
     with app.state.session_factory() as session:

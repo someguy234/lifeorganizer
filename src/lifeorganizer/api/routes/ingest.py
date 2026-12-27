@@ -85,10 +85,12 @@ class RetryJobRequest(BaseModel):
     force_refetch: bool = False
     manual_text: str | None = None
     extractor_backend: Literal["default", "pydantic_ai", "cli_agent"] | None = None
+    model_override: str | None = None
 
 
 class ReExtractRequest(BaseModel):
     extractor_backend: Literal["default", "pydantic_ai", "cli_agent"] = "default"
+    model_override: str | None = None
     user_hint: str | None = None
     replace_approved: bool = False
 
@@ -125,6 +127,8 @@ def _serialize_job(
         "job_type": job.job_type,
         "status": job.status,
         "extractor_backend": job.extractor_backend,
+        "extractor_model": job.extractor_model,
+        "model_override": job.model_override,
         "attempts": job.attempts,
         "max_attempts": job.max_attempts,
         "last_stage_completed": job.last_stage_completed,
@@ -371,7 +375,11 @@ def list_jobs(
 
     total = db.scalar(count_stmt) or 0
     jobs = list(
-        db.scalars(stmt.order_by(IngestionJob.created_at.desc()).offset(offset).limit(limit)).all()
+        db.scalars(
+            stmt.order_by(IngestionJob.created_at.desc(), IngestionJob.id.desc())
+            .offset(offset)
+            .limit(limit)
+        ).all()
     )
     feed_names = {f.id: f.name for f in db.scalars(select(FeedSource)).all()}
     return {"items": [_serialize_job(j, feed_names=feed_names) for j in jobs], "total": total}
@@ -413,6 +421,7 @@ def retry_job(
             force_refetch=payload.force_refetch,
             manual_text=payload.manual_text,
             extractor_backend=payload.extractor_backend,
+            model_override=payload.model_override,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -453,7 +462,11 @@ def list_sources(
 
     total = db.scalar(count_stmt) or 0
     sources = list(
-        db.scalars(stmt.order_by(SourcePost.created_at.desc()).offset(offset).limit(limit)).all()
+        db.scalars(
+            stmt.order_by(SourcePost.created_at.desc(), SourcePost.id.desc())
+            .offset(offset)
+            .limit(limit)
+        ).all()
     )
 
     rows = []
@@ -493,6 +506,7 @@ def list_sources(
                     {
                         "id": latest.id,
                         "status": latest.status,
+                        "extractor_model": latest.extractor_model,
                         "error_code": latest.error_code,
                         "error_message": latest.error_message,
                         "items_extracted_count": latest.items_extracted_count,
@@ -530,6 +544,7 @@ def re_extract_source(
         db,
         source_post_id=source.id,
         extractor_backend=payload.extractor_backend,
+        model_override=payload.model_override,
         user_hint=payload.user_hint,
     )
     return _serialize_job(job)

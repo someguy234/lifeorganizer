@@ -540,6 +540,23 @@ def _ensure_column_migrations(engine: Engine) -> tuple[set[str], bool]:
             )
         if "review_reason" not in cols:
             conn.exec_driver_sql("ALTER TABLE knowledge_items ADD COLUMN review_reason TEXT")
+        if "extractor_model" not in cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE knowledge_items ADD COLUMN extractor_model VARCHAR(120)"
+            )
+
+        job_cols = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA table_info(ingestion_jobs)").fetchall()
+        }
+        if "extractor_model" not in job_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE ingestion_jobs ADD COLUMN extractor_model VARCHAR(120)"
+            )
+        if "model_override" not in job_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE ingestion_jobs ADD COLUMN model_override VARCHAR(120)"
+            )
 
         collection_cols = {
             row[1]

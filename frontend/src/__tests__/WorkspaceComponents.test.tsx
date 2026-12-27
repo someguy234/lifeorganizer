@@ -4,18 +4,28 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QuickCaptureBar, extractUrlsFromInput } from "../components/QuickCaptureBar";
 import { ItemsTableView } from "../components/ItemsTableView";
 import { ItemDetailDrawer } from "../components/ItemDetailDrawer";
+import { JobsQueueView } from "../components/JobsQueueView";
 import { CollectionSidebar } from "../components/CollectionSidebar";
 import { FolderManagerModal } from "../components/FolderManagerModal";
+import { InfiniteScrollFooter } from "../components/InfiniteScrollFooter";
 import { SourcesView } from "../components/SourcesView";
 import { FilterToolbar } from "../components/FilterToolbar";
 import { AskSearchPanel } from "../components/AskSearchPanel";
 import { VaultsSettings } from "../components/VaultsSettings";
 import {
   HEALTH_ACTIVE_POLL_MS,
+  ITEMS_PAGE_SIZE,
   WorkspacePage,
   getHealthRefetchInterval,
 } from "../pages/WorkspacePage";
-import { api, Collection, CollectionFolder, KnowledgeItem, SourceSummary } from "../api/client";
+import {
+  api,
+  Collection,
+  CollectionFolder,
+  IngestionJob,
+  KnowledgeItem,
+  SourceSummary,
+} from "../api/client";
 
 const MOCK_COLLECTIONS: Collection[] = [
   {
@@ -704,5 +714,237 @@ describe("LifeOrganizer React Components", () => {
     await waitFor(() => {
       expect(updateColSpy).toHaveBeenCalledWith("col-1", { folder_id: "fld-1" });
     });
+  });
+
+  it("JobsQueueView displays extractor_model and sends model_override on retry", async () => {
+    const job: IngestionJob = {
+      id: "job-model-1",
+      source_post_id: "post-1",
+      canonical_url: "https://example.com/post",
+      platform: "web",
+      job_type: "full_ingest",
+      status: "completed",
+      extractor_backend: "default",
+      extractor_model: "openai:gpt-6-luna",
+      attempts: 1,
+      max_attempts: 3,
+      last_stage_completed: "extracted",
+      items_extracted_count: 1,
+      created_at: "2026-12-26T00:00:00Z",
+      completed_at: "2026-12-26T00:01:00Z",
+    };
+    vi.spyOn(api, "getJob").mockResolvedValue(job);
+    const retrySpy = vi.spyOn(api, "retryJob").mockResolvedValue({
+      ...job,
+      status: "queued",
+      model_override: "google:gemini-4-neon",
+    });
+    const onRefresh = vi.fn();
+
+    render(<JobsQueueView jobs={[job]} onRefresh={onRefresh} />);
+
+    expect(screen.getByText("openai:gpt-6-luna")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("https://example.com/post"));
+    const overrideInput = await screen.findByLabelText("Retry model override");
+    fireEvent.change(overrideInput, { target: { value: "google:gemini-4-neon" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retry Now" }));
+
+    await waitFor(() => {
+      expect(retrySpy).toHaveBeenCalledWith("job-model-1", {
+        manual_text: undefined,
+        model_override: "google:gemini-4-neon",
+      });
+      expect(onRefresh).toHaveBeenCalled();
+    });
+  });
+
+  it("ItemDetailDrawer shows extractor_model and forwards model_override on Re-extract", async () => {
+    const itemWithModel: KnowledgeItem = {
+      ...MOCK_ITEM,
+      extractor_model: "google:gemini-4-neon",
+    };
+    vi.spyOn(api, "getItem").mockResolvedValue(itemWithModel);
+    vi.spyOn(api, "listEvaluations").mockResolvedValue([]);
+    const reExtractSpy = vi.spyOn(api, "reExtractSource").mockResolvedValue({
+      id: "job-re-1",
+      source_post_id: itemWithModel.source_post_id,
+      canonical_url: itemWithModel.original_post_url,
+      platform: "youtube",
+      job_type: "re_extract",
+      status: "queued",
+      extractor_backend: "default",
+      model_override: "google:gemini-helium",
+      attempts: 0,
+      max_attempts: 3,
+      items_extracted_count: 0,
+      created_at: "2026-12-26T00:00:00Z",
+    });
+    const onUpdated = vi.fn();
+
+    render(
+      <ItemDetailDrawer
+        item={itemWithModel}
+        collections={MOCK_COLLECTIONS}
+        onClose={vi.fn()}
+        onUpdated={onUpdated}
+      />
+    );
+
+    expect(screen.getAllByText("google:gemini-4-neon").length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByLabelText("Re-extract model override"), {
+      target: { value: "google:gemini-helium" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Re-extract" }));
+
+    await waitFor(() => {
+      expect(reExtractSpy).toHaveBeenCalledWith(
+        itemWithModel.source_post_id,
+        "default",
+        "google:gemini-helium"
+      );
+      expect(onUpdated).toHaveBeenCalled();
+    });
+  });
+
+  it("InfiniteScrollFooter triggers onLoadMore on intersection and via button click", () => {
+    const onLoadMore = vi.fn();
+    let observerCallback: IntersectionObserverCallback | null = null;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const origObserver = globalThis.IntersectionObserver;
+
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        observerCallback = cb;
+      }
+      observe = observe;
+      disconnect = disconnect;
+      unobserve = vi.fn();
+      takeRecords = vi.fn(() => []);
+      root = null;
+      rootMargin = "";
+      thresholds = [];
+    }
+
+    globalThis.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+    try {
+      render(
+        <InfiniteScrollFooter
+          loadedCount={50}
+          totalCount={210}
+          hasNextPage={true}
+          isFetchingNextPage={false}
+          onLoadMore={onLoadMore}
+        />
+      );
+
+      expect(screen.getByText("Showing 50 of 210 items")).toBeInTheDocument();
+      expect(observe).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        observerCallback?.(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        );
+      });
+      expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Load more items" }));
+      expect(onLoadMore).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.IntersectionObserver = origObserver;
+    }
+  });
+
+  it("WorkspacePage paginates items beyond the first 50 using offset and limit", async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockReturnValue({
+        matches: false,
+        media: "",
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }),
+    });
+
+    const page1Items: KnowledgeItem[] = Array.from({ length: ITEMS_PAGE_SIZE }, (_, idx) => ({
+      ...MOCK_ITEM,
+      id: `item-${idx + 1}`,
+      title: `Cocktail #${idx + 1}`,
+    }));
+    const page2Items: KnowledgeItem[] = [
+      { ...MOCK_ITEM, id: "item-51", title: "Cocktail #51" },
+      { ...MOCK_ITEM, id: "item-52", title: "Cocktail #52" },
+    ];
+
+    try {
+      vi.spyOn(api, "getHealth").mockResolvedValue({
+        status: "ok",
+        db_ok: true,
+        worker_running: true,
+        queued_jobs: 0,
+        active_extractor: "pydantic_ai",
+      });
+      vi.spyOn(api, "listFolders").mockResolvedValue([]);
+      vi.spyOn(api, "listCollections").mockResolvedValue(MOCK_COLLECTIONS);
+      vi.spyOn(api, "listTags").mockResolvedValue([]);
+      const listItemsSpy = vi.spyOn(api, "listItems").mockImplementation(async (params) => {
+        if ((params.offset ?? 0) === 0) {
+          return { items: page1Items, total: 52 };
+        }
+        return { items: page2Items, total: 52 };
+      });
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <WorkspacePage />
+        </QueryClientProvider>
+      );
+
+      expect(await screen.findByText("Cocktail #1")).toBeInTheDocument();
+      expect(screen.getByText("Showing 50 of 52 items")).toBeInTheDocument();
+      expect(screen.queryByText("Cocktail #51")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Load more items" }));
+
+      expect(await screen.findByText("Cocktail #51")).toBeInTheDocument();
+      expect(screen.getByText("Cocktail #52")).toBeInTheDocument();
+      expect(screen.getByText("Showing all 52 items")).toBeInTheDocument();
+      expect(listItemsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ limit: ITEMS_PAGE_SIZE, offset: 0 })
+      );
+      expect(listItemsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ limit: ITEMS_PAGE_SIZE, offset: ITEMS_PAGE_SIZE, sort: "date_desc" })
+      );
+
+      // Toggling the sort button switches from date_desc to date_asc and reloads from offset 0
+      fireEvent.click(screen.getByRole("button", { name: "Sort by date: newest first" }));
+      await waitFor(() => {
+        expect(listItemsSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ limit: ITEMS_PAGE_SIZE, offset: 0, sort: "date_asc" })
+        );
+      });
+      expect(
+        screen.getByRole("button", { name: "Sort by date: oldest first" })
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: origMatchMedia,
+      });
+    }
   });
 });

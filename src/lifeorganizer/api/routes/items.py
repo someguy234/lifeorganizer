@@ -134,6 +134,7 @@ def _serialize_item(item: KnowledgeItem, *, include_detail: bool = False) -> dic
         "review_reason": _infer_review_reason(
             item, parsed_recipe=parsed_recipe, candidate_urls=candidate_urls
         ),
+        "extractor_model": item.extractor_model,
         "is_favorite": bool(item.is_favorite),
         "user_notes": item.user_notes,
         "tags": [
@@ -266,13 +267,13 @@ def list_items(
     total = len(all_matching)
 
     if sort == "relevance" and fts_rank:
-        all_matching.sort(key=lambda it: fts_rank.get(it.id, 10**9))
+        all_matching.sort(key=lambda it: (fts_rank.get(it.id, 10**9), it.id))
     elif sort == "date_asc":
-        all_matching.sort(key=lambda it: it.item_date)
+        all_matching.sort(key=lambda it: (it.item_date, it.id))
     elif sort == "updated_desc":
-        all_matching.sort(key=lambda it: it.updated_at, reverse=True)
+        all_matching.sort(key=lambda it: (it.updated_at, it.id), reverse=True)
     else:
-        all_matching.sort(key=lambda it: it.item_date, reverse=True)
+        all_matching.sort(key=lambda it: (it.item_date, it.id), reverse=True)
 
     page = all_matching[offset : offset + limit]
     return {"items": [_serialize_item(it) for it in page], "total": total}

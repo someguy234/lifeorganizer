@@ -442,6 +442,7 @@ def jobs(
             {
                 "id": j.id,
                 "status": j.status,
+                "model": j.extractor_model,
                 "url": j.source_post.canonical_url if j.source_post else "",
                 "items": j.items_extracted_count,
                 "error_code": j.error_code,
@@ -458,6 +459,9 @@ def retry(
     job_id: str = typer.Argument(..., help="Failed job ID"),
     refetch: bool = typer.Option(False, "--refetch", help="Force re-scraping from platform"),
     backend: str | None = typer.Option(None, "--backend", help="pydantic_ai | cli_agent"),
+    model: str | None = typer.Option(
+        None, "--model", help="Optional model override (e.g. google:gemini-4-neon)"
+    ),
     json_out: bool = typer.Option(False, "--json"),
 ) -> None:
     """Retry a failed ingestion job."""
@@ -465,10 +469,14 @@ def retry(
     queue = JobQueue()
     with sf() as session:
         job = queue.retry_job(
-            session, job_id, force_refetch=refetch, extractor_backend=backend
+            session,
+            job_id,
+            force_refetch=refetch,
+            extractor_backend=backend,
+            model_override=model,
         )
         session.commit()
-        res = {"id": job.id, "status": job.status}
+        res = {"id": job.id, "status": job.status, "model_override": job.model_override}
     engine.dispose()
     _emit(res, as_json=json_out)
 

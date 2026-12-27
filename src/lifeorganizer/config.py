@@ -8,10 +8,26 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import dotenv_values
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_GOOGLE_AI_MODEL = "google:gemini-helium"
+
+
+def normalize_ai_model(model: str) -> str:
+    """Normalize provider aliases (e.g. google-gla:, gemini:, bare gemini-*) for pydantic-ai."""
+    cleaned = (model or "").strip()
+    if not cleaned:
+        return cleaned
+    if ":" in cleaned:
+        provider, rest = cleaned.split(":", 1)
+        if provider.lower() in {"google-gla", "gemini"}:
+            return f"google:{rest}"
+        return cleaned
+    if cleaned.lower().startswith("gemini"):
+        return f"google:{cleaned}"
+    return cleaned
 
 
 def resolve_env_file() -> Path | None:
@@ -29,14 +45,14 @@ def load_env_into_environ(env_path: Path | None = None) -> Path | None:
     """Export non-empty .env entries into os.environ (without overriding shell env vars).
 
     Third-party SDKs like pydantic-ai read provider API keys (e.g. OPENAI_API_KEY,
-    ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY) directly from os.environ.
+    ANTHROPIC_API_KEY, GOOGLE_API_KEY, GEMINI_API_KEY, GROQ_API_KEY) directly from os.environ.
     """
     target = env_path if env_path is not None else resolve_env_file()
     if target is None or not target.is_file():
         return None
     for key, val in dotenv_values(target).items():
-        if key and val is not None and val.strip() != "":
-            os.environ.setdefault(key, val)
+        if key and val is not None and val.strip() != "" and not os.environ.get(key, "").strip():
+            os.environ[key] = val
     return target
 
 
@@ -93,6 +109,8 @@ class Settings(BaseSettings):
     )
     anthropic_api_key: str | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
     openai_api_key: str | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    google_api_key: str | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
+    gemini_api_key: str | None = Field(default=None, validation_alias="GEMINI_API_KEY")
     cli_agent_cmd: str = Field(default="claude", validation_alias="LIFEORG_CLI_AGENT_CMD")
     cli_agent_timeout_sec: int = Field(default=180, validation_alias="LIFEORG_CLI_AGENT_TIMEOUT")
     max_agent_turns: int = Field(
@@ -144,6 +162,11 @@ class Settings(BaseSettings):
 
     @field_validator(
         "api_token",
+        "anthropic_api_key",
+        "openai_api_key",
+        "google_api_key",
+        "gemini_api_key",
+        "groq_api_key",
         "gdrive_folder_id",
         "gdrive_client_id",
         "gdrive_client_secret",
@@ -156,6 +179,22 @@ class Settings(BaseSettings):
         if isinstance(value, str) and value.strip() == "":
             return None
         return value
+
+    @model_validator(mode="after")
+    def _resolve_ai_model(self) -> Settings:
+        if (
+            "ai_model" not in self.model_fields_set
+            and not self.anthropic_api_key
+            and not self.openai_api_key
+            and self.effective_google_api_key
+        ):
+            self.ai_model = DEFAULT_GOOGLE_AI_MODEL
+        self.ai_model = normalize_ai_model(self.ai_model)
+        return self
+
+    @property
+    def effective_google_api_key(self) -> str | None:
+        return self.google_api_key or self.gemini_api_key
 
     @property
     def sqlite_url(self) -> str:
@@ -180,10 +219,12 @@ class Settings(BaseSettings):
         for env_name, value in (
             ("OPENAI_API_KEY", self.openai_api_key),
             ("ANTHROPIC_API_KEY", self.anthropic_api_key),
+            ("GOOGLE_API_KEY", self.google_api_key),
+            ("GEMINI_API_KEY", self.gemini_api_key),
             ("GROQ_API_KEY", self.groq_api_key),
         ):
-            if value and value.strip():
-                os.environ.setdefault(env_name, value.strip())
+            if value and value.strip() and not os.environ.get(env_name, "").strip():
+                os.environ[env_name] = value.strip()
 
 
 @lru_cache(maxsize=1)

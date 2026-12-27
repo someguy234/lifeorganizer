@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, AskChatTurn, KnowledgeItem, ObsidianVault } from "../api/client";
 import { CollectionSidebar, NavSection } from "../components/CollectionSidebar";
 import { EvaluationsView } from "../components/EvaluationsView";
 import { FolderManagerModal } from "../components/FolderManagerModal";
+import { InfiniteScrollFooter } from "../components/InfiniteScrollFooter";
 import { QuickCaptureBar } from "../components/QuickCaptureBar";
 import { FilterToolbar } from "../components/FilterToolbar";
 import { ItemsTableView } from "../components/ItemsTableView";
@@ -20,6 +21,33 @@ import { AskChatMessage, AskSearchPanel } from "../components/AskSearchPanel";
 const MOBILE_SIDEBAR_QUERY = "(max-width: 767px)";
 const SIDEBAR_COLLAPSED_KEY = "lifeorg.sidebarCollapsed";
 export const HEALTH_ACTIVE_POLL_MS = 4000;
+export const ITEMS_PAGE_SIZE = 50;
+export const SOURCES_PAGE_SIZE = 100;
+export const JOBS_PAGE_SIZE = 100;
+
+function dedupeById<T extends { id: string }>(pages: Array<{ items: T[] }> | undefined): T[] {
+  if (!pages) return [];
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const page of pages) {
+    for (const item of page.items) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
+function getNextOffsetPageParam<T>(
+  lastPage: { items: T[]; total: number },
+  allPages: Array<{ items: T[]; total: number }>
+): number | undefined {
+  if (lastPage.items.length === 0) return undefined;
+  const loaded = allPages.reduce((sum, page) => sum + page.items.length, 0);
+  return loaded < lastPage.total ? loaded : undefined;
+}
 
 export function getHealthRefetchInterval(queuedJobs?: number): number | false {
   return (queuedJobs ?? 0) > 0 ? HEALTH_ACTIVE_POLL_MS : false;
@@ -61,6 +89,7 @@ export function WorkspacePage({
   const [sourceSearchQuery, setSourceSearchQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [platform, setPlatform] = useState("");
+  const [sortOrder, setSortOrder] = useState<"date_desc" | "date_asc">("date_desc");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [sourcePlatform, setSourcePlatform] = useState("");
   const [viewMode, setViewMode] = useState<"table" | "gallery">("table");
@@ -69,6 +98,7 @@ export function WorkspacePage({
   const [showFolderManager, setShowFolderManager] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readInitialSidebarCollapsed);
   const [isMobile, setIsMobile] = useState(isMobileViewport);
+  const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     const media = window.matchMedia(MOBILE_SIDEBAR_QUERY);
@@ -123,7 +153,7 @@ export function WorkspacePage({
     queryFn: () => api.listTags(activeCollectionSlug, activeFolderSlug),
   });
 
-  const itemsQuery = useQuery({
+  const itemsQuery = useInfiniteQuery({
     queryKey: [
       "items",
       activeCollectionSlug,
@@ -134,8 +164,10 @@ export function WorkspacePage({
       searchQuery,
       searchMode,
       platform,
+      sortOrder,
     ],
-    queryFn: () =>
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       api.listItems({
         collection: activeCollectionSlug,
         folder: activeFolderSlug,
@@ -144,7 +176,11 @@ export function WorkspacePage({
         tags: selectedTags,
         q: searchMode === "keyword" ? searchQuery || undefined : undefined,
         platform: platform || undefined,
+        sort: sortOrder,
+        limit: ITEMS_PAGE_SIZE,
+        offset: pageParam,
       }),
+    getNextPageParam: getNextOffsetPageParam,
     enabled:
       nav.kind === "all" ||
       nav.kind === "favorites" ||
@@ -153,16 +189,36 @@ export function WorkspacePage({
       nav.kind === "collection",
   });
 
-  const sourcesQuery = useQuery({
+  const items = useMemo(() => dedupeById(itemsQuery.data?.pages), [itemsQuery.data?.pages]);
+  const itemsTotal = itemsQuery.data?.pages[itemsQuery.data.pages.length - 1]?.total ?? 0;
+  const fetchMoreItems = useCallback(() => {
+    if (itemsQuery.hasNextPage && !itemsQuery.isFetchingNextPage) {
+      void itemsQuery.fetchNextPage();
+    }
+  }, [itemsQuery.hasNextPage, itemsQuery.isFetchingNextPage, itemsQuery.fetchNextPage]);
+
+  const sourcesQuery = useInfiniteQuery({
     queryKey: ["sources", sourceSearchQuery, sourcePlatform],
-    queryFn: () =>
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       api.listSources({
         q: sourceSearchQuery || undefined,
         platform: sourcePlatform || undefined,
+        limit: SOURCES_PAGE_SIZE,
+        offset: pageParam,
       }),
+    getNextPageParam: getNextOffsetPageParam,
     enabled: nav.kind === "sources",
     refetchInterval: nav.kind === "sources" ? 5000 : false,
   });
+
+  const sources = useMemo(() => dedupeById(sourcesQuery.data?.pages), [sourcesQuery.data?.pages]);
+  const sourcesTotal = sourcesQuery.data?.pages[sourcesQuery.data.pages.length - 1]?.total ?? 0;
+  const fetchMoreSources = useCallback(() => {
+    if (sourcesQuery.hasNextPage && !sourcesQuery.isFetchingNextPage) {
+      void sourcesQuery.fetchNextPage();
+    }
+  }, [sourcesQuery.hasNextPage, sourcesQuery.isFetchingNextPage, sourcesQuery.fetchNextPage]);
 
   const vaultsQuery = useQuery({
     queryKey: ["vaults"],
@@ -171,11 +227,26 @@ export function WorkspacePage({
   });
   const vaults: ObsidianVault[] = vaultsQuery.data || [];
 
-  const jobsQuery = useQuery({
+  const jobsQuery = useInfiniteQuery({
     queryKey: ["jobs"],
-    queryFn: () => api.listJobs(),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      api.listJobs({
+        limit: JOBS_PAGE_SIZE,
+        offset: pageParam,
+      }),
+    getNextPageParam: getNextOffsetPageParam,
+    enabled: nav.kind === "jobs",
     refetchInterval: nav.kind === "jobs" ? 4000 : false,
   });
+
+  const jobs = useMemo(() => dedupeById(jobsQuery.data?.pages), [jobsQuery.data?.pages]);
+  const jobsTotal = jobsQuery.data?.pages[jobsQuery.data.pages.length - 1]?.total ?? 0;
+  const fetchMoreJobs = useCallback(() => {
+    if (jobsQuery.hasNextPage && !jobsQuery.isFetchingNextPage) {
+      void jobsQuery.fetchNextPage();
+    }
+  }, [jobsQuery.hasNextPage, jobsQuery.isFetchingNextPage, jobsQuery.fetchNextPage]);
 
   function refreshAll() {
     qc.invalidateQueries({ queryKey: ["health"] });
@@ -319,10 +390,13 @@ export function WorkspacePage({
           }
           if (next.kind !== "jobs") setFocusedJobId(null);
           if (isMobile) setSidebarCollapsed(true);
+          if (scrollContainer && typeof scrollContainer.scrollTo === "function") {
+            scrollContainer.scrollTo({ top: 0 });
+          }
         }}
       />
 
-      <main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
+      <main ref={setScrollContainer} className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto max-w-6xl space-y-5">
           <QuickCaptureBar
             collections={collections}
@@ -378,13 +452,17 @@ export function WorkspacePage({
                 onToggleTag={toggleTag}
                 platform={platform}
                 onPlatformChange={setPlatform}
+                sortOrder={sortOrder}
+                onToggleSortOrder={() =>
+                  setSortOrder((prev) => (prev === "date_desc" ? "date_asc" : "date_desc"))
+                }
                 favoritesOnly={nav.kind === "favorites" ? true : favoritesOnly}
                 onToggleFavoritesOnly={
                   nav.kind === "favorites" ? undefined : () => setFavoritesOnly((v) => !v)
                 }
                 viewMode={viewMode}
                 onViewModeChange={setViewMode}
-                total={itemsQuery.data?.total ?? 0}
+                total={itemsTotal}
               />
 
               {searchMode === "ask" && (
@@ -403,41 +481,80 @@ export function WorkspacePage({
                 />
               )}
 
-              {searchMode === "ask" ? null : viewMode === "table" ? (
-                <ItemsTableView
-                  items={itemsQuery.data?.items || []}
-                  onSelect={setSelectedItem}
-                  onToggleFavorite={handleToggleFavorite}
-                />
-              ) : (
-                <ItemsGalleryView
-                  items={itemsQuery.data?.items || []}
-                  onSelect={setSelectedItem}
-                  onToggleFavorite={handleToggleFavorite}
-                />
+              {searchMode === "ask" ? null : (
+                <>
+                  {viewMode === "table" ? (
+                    <ItemsTableView
+                      items={items}
+                      onSelect={setSelectedItem}
+                      onToggleFavorite={handleToggleFavorite}
+                    />
+                  ) : (
+                    <ItemsGalleryView
+                      items={items}
+                      onSelect={setSelectedItem}
+                      onToggleFavorite={handleToggleFavorite}
+                    />
+                  )}
+                  <InfiniteScrollFooter
+                    loadedCount={items.length}
+                    totalCount={itemsTotal}
+                    hasNextPage={Boolean(itemsQuery.hasNextPage)}
+                    isFetchingNextPage={itemsQuery.isFetchingNextPage}
+                    onLoadMore={fetchMoreItems}
+                    scrollRoot={scrollContainer}
+                    itemLabel="items"
+                    showEndSummary={(itemsQuery.data?.pages.length ?? 0) > 1}
+                  />
+                </>
               )}
             </>
           )}
 
           {nav.kind === "sources" && (
-            <SourcesView
-              sources={sourcesQuery.data?.items || []}
-              searchQuery={sourceSearchQuery}
-              onSearchChange={setSourceSearchQuery}
-              platform={sourcePlatform}
-              onPlatformChange={setSourcePlatform}
-              onOpenItem={handleOpenItemById}
-              onInspectJob={handleInspectJob}
-              onRefresh={refreshAll}
-            />
+            <>
+              <SourcesView
+                sources={sources}
+                totalCount={sourcesTotal}
+                searchQuery={sourceSearchQuery}
+                onSearchChange={setSourceSearchQuery}
+                platform={sourcePlatform}
+                onPlatformChange={setSourcePlatform}
+                onOpenItem={handleOpenItemById}
+                onInspectJob={handleInspectJob}
+                onRefresh={refreshAll}
+              />
+              <InfiniteScrollFooter
+                loadedCount={sources.length}
+                totalCount={sourcesTotal}
+                hasNextPage={Boolean(sourcesQuery.hasNextPage)}
+                isFetchingNextPage={sourcesQuery.isFetchingNextPage}
+                onLoadMore={fetchMoreSources}
+                scrollRoot={scrollContainer}
+                itemLabel="sources"
+                showEndSummary={(sourcesQuery.data?.pages.length ?? 0) > 1}
+              />
+            </>
           )}
 
           {nav.kind === "jobs" && (
-            <JobsQueueView
-              jobs={jobsQuery.data?.items || []}
-              focusedJobId={focusedJobId}
-              onRefresh={refreshAll}
-            />
+            <>
+              <JobsQueueView
+                jobs={jobs}
+                focusedJobId={focusedJobId}
+                onRefresh={refreshAll}
+              />
+              <InfiniteScrollFooter
+                loadedCount={jobs.length}
+                totalCount={jobsTotal}
+                hasNextPage={Boolean(jobsQuery.hasNextPage)}
+                isFetchingNextPage={jobsQuery.isFetchingNextPage}
+                onLoadMore={fetchMoreJobs}
+                scrollRoot={scrollContainer}
+                itemLabel="jobs"
+                showEndSummary={(jobsQuery.data?.pages.length ?? 0) > 1}
+              />
+            </>
           )}
 
           {nav.kind === "evaluations" && (

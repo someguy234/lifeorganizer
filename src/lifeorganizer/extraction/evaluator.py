@@ -15,7 +15,7 @@ from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from lifeorganizer.config import Settings
+from lifeorganizer.config import Settings, normalize_ai_model
 from lifeorganizer.db.models import (
     Collection,
     ExtractionEvaluation,
@@ -103,7 +103,7 @@ Guidelines:
 
 def _build_evaluator_agent(model_name: str) -> Agent[EvaluatorDeps, EvaluationReport]:
     agent: Agent[EvaluatorDeps, EvaluationReport] = Agent(
-        model_name,
+        normalize_ai_model(model_name),
         deps_type=EvaluatorDeps,
         output_type=EvaluationReport,
         system_prompt=_SYSTEM_PROMPT,
@@ -327,6 +327,7 @@ def _load_evaluation_context(session: Session, eval_id: str) -> dict[str, Any] |
                 "id": job.id,
                 "status": job.status,
                 "extractor_backend": job.extractor_backend,
+                "extractor_model": job.extractor_model,
                 "error_code": job.error_code,
                 "error_message": job.error_message,
                 "agent_trace": json.loads(job.agent_trace_json or "[]"),
@@ -362,6 +363,8 @@ async def run_evaluation(
     )
 
     try:
+        if agent_override is None:
+            settings.export_provider_env()
         agent = agent_override or _build_evaluator_agent(settings.ai_model)
         result = await agent.run(
             prompt,
